@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::explain::{self, Mailbox, News};
 use crate::report::Report;
 use crate::view::Spot;
-use crate::{keeper, settings, system, tray, view, watch};
+use crate::{eye, keeper, settings, system, tray, view, watch};
 
 const CLASS: PCWSTR = w!("YouBlinkedWindow");
 const TITLE: PCWSTR = w!("You Blinked");
@@ -25,7 +25,6 @@ const BLINK_FRAME: u32 = 15;
 const COPIED: usize = 3;
 const COPY_COMMAND: usize = 100;
 const COPIED_TIME: u32 = 1500;
-const BLINK_TIME: Duration = Duration::from_millis(320);
 const KEEP: usize = 200;
 
 struct App {
@@ -273,11 +272,8 @@ impl App {
         self.show_newest();
     }
 
-    fn openness(&self) -> f32 {
-        self.blink.map_or(1.0, |start| {
-            let t = start.elapsed().as_secs_f32() / BLINK_TIME.as_secs_f32();
-            1.0 - (t.min(1.0) * std::f32::consts::PI).sin()
-        })
+    fn pose(&self) -> eye::Pose {
+        self.blink.map_or(eye::AWAKE, |start| eye::pose(start.elapsed().as_secs_f32()))
     }
 
     fn current(&self) -> Option<&Report> {
@@ -427,7 +423,7 @@ fn paint(window: HWND) {
                 reports: &app.reports,
                 selected: app.selected,
                 scroll: app.scroll,
-                openness: app.openness(),
+                pose: app.pose(),
                 copied: app.copied,
                 unseen: app.unseen,
                 scale: page.scale,
@@ -466,7 +462,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         WM_ERASEBKGND => return LRESULT(1),
         WM_TIMER if w.0 == BLINK => {
             with_app(|app| {
-                if app.blink.is_some_and(|b| b.elapsed() >= BLINK_TIME) {
+                if app.blink.is_some_and(|b| b.elapsed().as_secs_f32() >= eye::SECONDS) {
                     app.blink = None;
                     let _ = KillTimer(Some(window), BLINK);
                 }
