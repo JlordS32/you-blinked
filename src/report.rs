@@ -1,52 +1,66 @@
+use std::path::Path;
 use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 
 use crate::clock;
+use crate::decode;
+use crate::keeper::Sighting;
 use crate::procs::Proc;
+use crate::signature::{self, Signature};
+use crate::startup;
 use crate::tasks::Task;
-use crate::watch::Sighting;
 use crate::why::{self, Why};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Report {
     pub id: u64,
+    pub key: String,
     pub name: String,
     pub runner: Option<String>,
     pub why: String,
     pub short: String,
+    pub maker: String,
+    pub rhythm: String,
     pub command: String,
+    pub decoded: Option<String>,
     pub trail: String,
     pub path: String,
+    pub script: Option<String>,
     pub at: i64,
     pub lasted: Duration,
     pub times: u32,
-    pub task_program: Option<Proc>,
-    sure: bool,
+    pub task: Option<Task>,
+    pub sure: bool,
 }
 
 impl Report {
-    pub fn new(id: u64, seen: Sighting, scheduler: Option<u32>) -> Self {
+    pub fn new(id: u64, seen: Sighting, scheduler: Option<u32>) -> (Self, Option<Proc>) {
         let culprit = &seen.chain[0];
         let friendly = friendly_name(culprit);
-        let (name, runner) = match why::script(culprit) {
-            Some(script) => (script, Some(friendly)),
-            None => (friendly, None),
+        let (name, runner, script) = match why::script(culprit) {
+            Some((name, path)) => (name, Some(friendly), path),
+            None => (friendly, None, None),
         };
-        let mut task_program = None;
         let (cause, origin) = why::why(&seen.chain, scheduler);
+        let first = &seen.chain[origin.saturating_sub(1)];
+        let mut task_program = None;
         let (why, short) = match cause {
             Why::Task => {
-                task_program = Some(seen.chain[origin - 1].clone());
+                task_program = Some(first.clone());
                 ("Task Scheduler ran it. Finding out which task...".into(), "Scheduled task".into())
             }
             Why::Service => {
                 ("A Windows service started it in the background.".into(), "Windows service".into())
             }
-            Why::Explorer => {
-                ("You opened it, or a shortcut or startup item did.".into(), "You or a shortcut".into())
-            }
+            Why::Explorer => match startup::find(first) {
+                Some(entry) => (
+                    format!("It starts by itself when you sign in. The startup item is called \"{entry}\"."),
+                    format!("Startup: {entry}"),
+                ),
+                None => ("You opened it, or a shortcut did.".into(), "You or a shortcut".into()),
+            },
             Why::Windows => ("Windows itself started it.".into(), "Windows".into()),
             Why::App => {
                 let app = friendly_name(&seen.chain[origin]);
@@ -57,46 +71,62 @@ impl Report {
                 "Starter already closed".into(),
             ),
         };
+        let maker = match signature::of(&culprit.path) {
+            _ if runner.is_some() => String::new(),
+            Some(Signature::By(who)) => format!("Signed by {who}."),
+            Some(Signature::Missing) => "Not signed, so there is no proof of who made it.".into(),
+            None => String::new(),
+        };
         let command = if culprit.command.is_empty() { &culprit.path } else { &culprit.command };
-        Report {
+        let what = script.as_ref().filter(|_| runner.is_some()).unwrap_or(&culprit.path);
+        let what = if what.is_empty() { &name } else { what };
+        let report = Report {
             id,
-            name,
+            key: format!("{what}|{name}|{}", seen.chain[origin].name).to_lowercase(),
+            name: name.clone(),
             runner,
             why,
             short,
+            maker,
             command: if command.is_empty() { culprit.name.clone() } else { command.clone() },
+            decoded: decode::hidden_powershell(culprit),
             trail: why::trail(&seen.chain[..=origin]),
             path: culprit.path.clone(),
+            script: script.filter(|s| Path::new(s).exists()),
             at: seen.at,
             lasted: seen.lasted,
             times: 1,
-            task_program,
             sure: seen.sure,
-        }
+            ..Default::default()
+        };
+        (report, task_program)
     }
 
     pub fn explain_task(&mut self, task: Option<Task>) {
-        self.task_program = None;
         let Some(task) = task else {
             self.why = "Task Scheduler ran it, but Windows won't show me which task.".into();
             return;
         };
-        let name = task.path.rsplit('\\').next().unwrap_or(&task.path).to_string();
-        self.why = format!(
-            "Task Scheduler ran it{} for the task \"{name}\".",
-            if task.sure { "" } else { ", most likely" }
-        );
-        if let Some(next) = task.next {
-            self.why += &format!(" It runs again {}.", clock::when(next));
+        let name = task.name().to_string();
+        let guess = if task.sure { "" } else { ", most likely" };
+        self.why = format!("Task Scheduler ran it{guess} for the task \"{name}\".");
+        match task.next {
+            _ if !task.on => self.why += " The task is turned off now.",
+            Some(next) => self.why += &format!(" It runs again {}.", clock::when(next)),
+            None => {}
         }
         if !task.about.trim().is_empty() {
             self.why += &format!("\n{}", task.about.trim());
         }
         self.short = format!("Task: {name}");
+        self.task = Some(task);
     }
 
-    pub fn same_program(&self, other: &Report) -> bool {
-        self.command == other.command && self.trail == other.trail
+    pub fn compare_with(&mut self, earlier: &[Report]) {
+        let mut times: Vec<i64> = earlier.iter().filter(|r| r.key == self.key).map(|r| r.at).collect();
+        times.push(self.at);
+        self.times = times.len() as u32;
+        self.rhythm = rhythm(&times).map(|r| format!("Comes back about every {r}.")).unwrap_or_default();
     }
 
     pub fn opening(&self) -> &'static str {
@@ -107,14 +137,44 @@ impl Report {
         }
     }
 
+    pub fn headline(&self) -> String {
+        format!("{} {}", self.opening(), self.name)
+    }
+
+    pub fn file(&self) -> &str {
+        self.script.as_ref().unwrap_or(&self.path)
+    }
+
+    pub fn notes(&self) -> String {
+        [self.maker.as_str(), self.rhythm.as_str()].join(" ").trim().to_string()
+    }
+
+    pub fn shown_command(&self) -> String {
+        match &self.decoded {
+            Some(decoded) => format!("Hidden command: {decoded}"),
+            None => self.command.clone(),
+        }
+    }
+
     pub fn details(&self) -> String {
         let runner = self.runner.as_ref().map(|r| format!(" (run by {r})")).unwrap_or_default();
-        let (opening, name, why, facts) = (self.opening(), &self.name, &self.why, self.facts());
-        let (path, command, trail) = (&self.path, &self.command, &self.trail);
-        format!(
-            "{opening} {name}{runner}\r\n{}\r\nOn screen for {facts}\r\n\r\nProgram: {path}\r\nCommand: {command}\r\nStarted by: {trail}\r\n",
-            why.replace('\n', "\r\n")
-        )
+        let mut text = format!("{}{runner}\n{}\n", self.headline(), self.why);
+        if !self.notes().is_empty() {
+            text += &format!("{}\n", self.notes());
+        }
+        text += &format!("On screen for {}\n\n", self.facts());
+        if let Some(script) = &self.script {
+            text += &format!("Script: {script}\n");
+        }
+        text += &format!("Program: {}\nCommand: {}\n", self.path, self.command);
+        if let Some(decoded) = &self.decoded {
+            text += &format!("Hidden command: {decoded}\n");
+        }
+        if let Some(task) = &self.task {
+            text += &format!("Task: {}\n", task.path);
+        }
+        text += &format!("How it started: {}\n", self.trail);
+        text.replace('\n', "\r\n")
     }
 
     pub fn facts(&self) -> String {
@@ -128,6 +188,21 @@ impl Report {
         }
         facts
     }
+}
+
+fn rhythm(times: &[i64]) -> Option<String> {
+    let gaps: Vec<i64> = times.windows(2).map(|t| (t[1] - t[0]) / clock::SECOND).collect();
+    let (least, most) = (*gaps.iter().min()?, *gaps.iter().max()?);
+    if gaps.len() < 2 || least < 5 || most * 4 > least * 5 {
+        return None;
+    }
+    let average = gaps.iter().sum::<i64>() / gaps.len() as i64;
+    let round = |unit: i64| (average + unit / 2) / unit;
+    Some(match average {
+        ..90 => format!("{average} seconds"),
+        90..5400 => format!("{} minutes", round(60)),
+        _ => format!("{} hours", round(3600)),
+    })
 }
 
 pub fn friendly_name(proc: &Proc) -> String {
@@ -175,7 +250,7 @@ fn description(path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn report(scheduler: Option<u32>) -> Report {
+    fn report(scheduler: Option<u32>) -> (Report, Option<Proc>) {
         let make = |pid, name: &str, command: &str| Proc {
             pid,
             name: name.into(),
@@ -183,35 +258,43 @@ mod tests {
             ..Default::default()
         };
         let chain = vec![make(3, "cmd.exe", "cmd /c go.bat"), make(2, "svchost.exe", "")];
-        Report::new(
-            1,
-            Sighting { chain, at: clock::now(), lasted: Duration::from_millis(420), sure: true },
-            scheduler,
-        )
+        let seen = Sighting { chain, at: clock::now(), lasted: Duration::from_millis(420), sure: true };
+        Report::new(1, seen, scheduler)
     }
 
     #[test]
     fn names_the_script_and_its_runner() {
-        let r = report(None);
+        let (r, task_program) = report(None);
         assert_eq!((r.name.as_str(), r.runner.as_deref()), ("go.bat", Some("Command Prompt")));
         assert!(r.facts().starts_with("0.4 s at "));
-        assert!(r.task_program.is_none());
+        assert!(task_program.is_none());
     }
 
     #[test]
     fn explains_the_task() {
-        let mut r = report(Some(2));
-        assert_eq!(r.task_program.as_ref().unwrap().pid, 3);
-        r.explain_task(Some(Task {
-            path: r"Acme\Nightly".into(),
-            about: "Cleans up.".into(),
-            next: None,
-            sure: true,
-        }));
+        let (mut r, task_program) = report(Some(2));
+        assert_eq!(task_program.unwrap().pid, 3);
+        let path = r"\Acme\Nightly".to_string();
+        let mut task = Task { path, about: "Cleans up.".into(), next: None, sure: true, on: true };
+        r.explain_task(Some(task.clone()));
         assert_eq!(r.why, "Task Scheduler ran it for the task \"Nightly\".\nCleans up.");
         assert_eq!(r.short, "Task: Nightly");
         assert!(r.details().contains("Cleans up.\r\n"));
-        assert!(r.details().contains("Started by: svchost.exe  >  cmd.exe"));
+        assert!(r.details().contains("How it started: svchost.exe  >  cmd.exe"));
+        task.on = false;
+        r.explain_task(Some(task));
+        assert!(r.why.contains("turned off now"));
+    }
+
+    #[test]
+    fn hears_a_rhythm() {
+        let at =
+            |minutes: &[i64]| rhythm(&minutes.iter().map(|m| m * 60 * clock::SECOND).collect::<Vec<_>>());
+        assert_eq!(at(&[0, 10, 20, 31]).as_deref(), Some("10 minutes"));
+        assert_eq!(at(&[0, 60, 120]).as_deref(), Some("60 minutes"));
+        assert_eq!(at(&[0, 180, 360]).as_deref(), Some("3 hours"));
+        assert_eq!(at(&[0, 10]), None);
+        assert_eq!(at(&[0, 10, 50]), None);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use windows::core::{Interface, Result, BSTR, PCWSTR};
+use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -22,6 +23,7 @@ pub struct Task {
     pub about: String,
     pub next: Option<i64>,
     pub sure: bool,
+    pub on: bool,
 }
 
 const NEAR: i64 = 15 * clock::SECOND;
@@ -42,22 +44,35 @@ pub fn scheduler_pid() -> Option<u32> {
     }
 }
 
-pub fn find(proc: &Proc) -> Option<Task> {
-    unsafe {
-        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let found = search(proc).unwrap_or_default();
-        if started {
-            CoUninitialize();
-        }
-        found
+pub fn with_com<T>(work: impl FnOnce() -> T) -> T {
+    let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let result = work();
+    if started {
+        unsafe { CoUninitialize() };
     }
+    result
 }
 
-unsafe fn search(proc: &Proc) -> Result<Option<Task>> {
+pub fn find(proc: &Proc) -> Option<Task> {
+    with_com(|| unsafe { search(proc) }.unwrap_or_default())
+}
+
+pub fn set_enabled(path: &str, on: bool) -> Result<()> {
+    with_com(|| unsafe {
+        let task = connect()?.GetFolder(&BSTR::from("\\"))?.GetTask(&BSTR::from(path))?;
+        task.SetEnabled(VARIANT_BOOL::from(on))
+    })
+}
+
+unsafe fn connect() -> Result<ITaskService> {
     let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
     let empty = VARIANT::default();
     service.Connect(&empty, &empty, &empty, &empty)?;
-    let mut folders = vec![service.GetFolder(&BSTR::from("\\"))?];
+    Ok(service)
+}
+
+unsafe fn search(proc: &Proc) -> Result<Option<Task>> {
+    let mut folders = vec![connect()?.GetFolder(&BSTR::from("\\"))?];
     let mut best: Option<(Fit, IRegisteredTask)> = None;
     while let Some(folder) = folders.pop() {
         let _ = add_subfolders(&folder, &mut folders);
@@ -77,10 +92,11 @@ unsafe fn search(proc: &Proc) -> Result<Option<Task>> {
     }
     let about = about.to_string();
     Ok(Some(Task {
-        path: task.Path()?.to_string().trim_start_matches('\\').to_string(),
+        path: task.Path()?.to_string(),
         about: if about.starts_with("$(") { String::new() } else { about },
         next: task.NextRunTime().ok().and_then(clock::from_ole).filter(|&t| t > clock::now()),
         sure: fit.same_arguments,
+        on: task.Enabled().map_or(true, |e| e.as_bool()),
     }))
 }
 
@@ -120,6 +136,12 @@ struct Fit {
     gap: i64,
 }
 
+impl Task {
+    pub fn name(&self) -> &str {
+        self.path.rsplit('\\').next().unwrap_or(&self.path)
+    }
+}
+
 impl Fit {
     fn score(&self) -> (bool, bool, i64) {
         (self.gap <= NEAR, self.same_arguments, -self.gap)
@@ -142,11 +164,11 @@ fn fit(path: &str, args: &str, gap: Option<i64>, proc: &Proc) -> Option<Fit> {
     (same_arguments || gap <= NEAR).then_some(Fit { same_arguments, gap })
 }
 
-fn tidy(text: &str) -> String {
+pub fn tidy(text: &str) -> String {
     text.replace('"', "").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn expand(text: &str) -> String {
+pub fn expand(text: &str) -> String {
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     let mut out = vec![0u16; 4096];
     let len = unsafe { ExpandEnvironmentStringsW(PCWSTR(wide.as_ptr()), Some(&mut out)) } as usize;

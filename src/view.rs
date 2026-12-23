@@ -7,18 +7,18 @@ use crate::eye;
 use crate::report::Report;
 
 pub const WIDTH: i32 = 460;
-pub const HEIGHT: i32 = 712;
+pub const HEIGHT: i32 = 730;
 pub const MIN_HEIGHT: i32 = LIST + 2 * ROW;
 
-const PANEL: i32 = 462;
+const PANEL: i32 = 480;
 const ROW: i32 = 40;
 const LIST: i32 = PANEL + 46;
 const EDGE: i32 = 28;
 const EYE: i32 = 76;
 const BUTTON_TOP: i32 = PANEL - 50;
-const BUTTON_WIDTH: i32 = 124;
+const BUTTON_WIDTH: i32 = 95;
 const BUTTON_HEIGHT: i32 = 32;
-const BUTTON_GAP: i32 = 10;
+const BUTTON_GAP: i32 = 8;
 
 const YELLOW: u32 = 0xFFD60A;
 const BLACK: u32 = 0x111111;
@@ -33,6 +33,7 @@ pub struct View<'a> {
     pub scroll: usize,
     pub openness: f32,
     pub copied: bool,
+    pub unseen: usize,
     pub scale: f32,
     pub width: i32,
     pub height: i32,
@@ -41,9 +42,14 @@ pub struct View<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
     Row(usize),
+    Newest,
     Copy,
     ShowFile,
+    SwitchTask,
+    Ignore,
 }
+
+const BUTTONS: [Spot; 4] = [Spot::Copy, Spot::ShowFile, Spot::SwitchTask, Spot::Ignore];
 
 struct Pen {
     dc: HDC,
@@ -142,14 +148,41 @@ pub fn rows(height: i32) -> usize {
     ((height - LIST) / ROW).max(1) as usize
 }
 
-pub fn spot_at(x: i32, y: i32, height: i32) -> Option<Spot> {
-    if (BUTTON_TOP..BUTTON_TOP + BUTTON_HEIGHT).contains(&y) {
-        let step = BUTTON_WIDTH + BUTTON_GAP;
-        return match (x - EDGE).div_euclid(step) {
-            0 if (x - EDGE) < BUTTON_WIDTH => Some(Spot::Copy),
-            1 if (x - EDGE) < step + BUTTON_WIDTH => Some(Spot::ShowFile),
-            _ => None,
-        };
+fn button_area(place: usize) -> (i32, i32, i32, i32) {
+    (EDGE + place as i32 * (BUTTON_WIDTH + BUTTON_GAP), BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT)
+}
+
+pub fn buttons(report: &Report) -> Vec<Spot> {
+    let is_offered = |spot: &Spot| match spot {
+        Spot::ShowFile => !report.file().is_empty(),
+        Spot::SwitchTask => report.task.is_some(),
+        _ => true,
+    };
+    BUTTONS.into_iter().filter(is_offered).collect()
+}
+
+pub fn label(spot: Spot, report: &Report, copied: bool) -> &'static str {
+    match spot {
+        Spot::Copy if copied => "Copied",
+        Spot::Copy => "Copy details",
+        Spot::ShowFile if report.script.is_some() => "Show script",
+        Spot::ShowFile => "Show app",
+        Spot::SwitchTask if report.task.as_ref().is_some_and(|t| !t.on) => "Turn task on",
+        Spot::SwitchTask => "Turn task off",
+        Spot::Ignore => "Ignore",
+        Spot::Newest | Spot::Row(_) => "",
+    }
+}
+
+pub fn spot_at(x: i32, y: i32, height: i32, buttons: &[Spot]) -> Option<Spot> {
+    for (place, &spot) in buttons.iter().enumerate() {
+        let (left, top, wide, high) = button_area(place);
+        if (left..left + wide).contains(&x) && (top..top + high).contains(&y) {
+            return Some(spot);
+        }
+    }
+    if (PANEL..LIST).contains(&y) {
+        return Some(Spot::Newest);
     }
     let row = (y - LIST).div_euclid(ROW);
     (0..rows(height) as i32).contains(&row).then_some(Spot::Row(row as usize))
@@ -188,19 +221,23 @@ fn answer(pen: &Pen, view: &View, report: &Report) {
         y = pen.write(&format!("run by {runner}"), (EDGE, y, wide), 1, text(15, BROWN), left);
     }
     y = pen.write(&report.why, (EDGE, y + 10, wide), 4, text(17, BLACK), left);
-    y = pen.write(&report.trail, (EDGE, y + 10, wide), 2, text(13, BROWN), left);
-    let mono = Text { mono: true, ..text(13, BLACK) };
-    pen.write(&report.command, (EDGE, y + 6, wide), 3, mono, left);
-    button(pen, 0, if view.copied { "Copied" } else { "Copy details" });
-    if !report.path.is_empty() {
-        button(pen, 1, "Show file");
+    if !report.notes().is_empty() {
+        y = pen.write(&report.notes(), (EDGE, y + 4, wide), 1, text(13, BROWN), left);
     }
-}
-
-fn button(pen: &Pen, place: i32, label: &str) {
-    let x = EDGE + place * (BUTTON_WIDTH + BUTTON_GAP);
-    pen.fill(x, BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT, BLACK);
-    pen.write(label, (x, BUTTON_TOP + 6, BUTTON_WIDTH), 1, bold(14, YELLOW), DT_CENTER);
+    y = pen.write(
+        &format!("How it started: {}", report.trail),
+        (EDGE, y + 10, wide),
+        2,
+        text(13, BROWN),
+        left,
+    );
+    let mono = Text { mono: true, ..text(13, BLACK) };
+    pen.write(&report.shown_command(), (EDGE, y + 6, wide), 3, mono, left);
+    for (place, spot) in buttons(report).into_iter().enumerate() {
+        let (x, y, wide, high) = button_area(place);
+        pen.fill(x, y, wide, high, BLACK);
+        pen.write(label(spot, report, view.copied), (x, y + 7, wide), 1, bold(13, YELLOW), DT_CENTER);
+    }
 }
 
 fn list(pen: &Pen, view: &View) {
@@ -210,7 +247,11 @@ fn list(pen: &Pen, view: &View) {
         return;
     }
     pen.write("Caught so far", (EDGE, PANEL + 14, wide), 1, bold(15, YELLOW), DT_LEFT);
-    pen.write(&view.reports.len().to_string(), (EDGE, PANEL + 14, wide), 1, text(15, GREY), DT_RIGHT);
+    let count = match view.unseen {
+        0 => view.reports.len().to_string(),
+        new => format!("{new} new, show me"),
+    };
+    pen.write(&count, (EDGE, PANEL + 14, wide), 1, text(15, GREY), DT_RIGHT);
     let current = view.selected.or(view.reports.last().map(|r| r.id));
     let name_width = (wide - 70) * 48 / 100;
     let short_left = 70 + name_width + 10;
@@ -233,13 +274,18 @@ mod tests {
 
     #[test]
     fn finds_what_was_clicked() {
-        let y = BUTTON_TOP + 5;
-        assert_eq!(spot_at(EDGE + 5, y, HEIGHT), Some(Spot::Copy));
-        assert_eq!(spot_at(EDGE + BUTTON_WIDTH + 5, y, HEIGHT), None);
-        assert_eq!(spot_at(EDGE + BUTTON_WIDTH + BUTTON_GAP + 5, y, HEIGHT), Some(Spot::ShowFile));
-        assert_eq!(spot_at(EDGE - 5, y, HEIGHT), None);
-        assert_eq!(spot_at(50, LIST + ROW + 1, HEIGHT), Some(Spot::Row(1)));
-        assert_eq!(spot_at(50, PANEL + 5, HEIGHT), None);
+        let mut report = Report { path: "a.exe".into(), ..Default::default() };
+        let offered = buttons(&report);
+        assert_eq!(offered, [Spot::Copy, Spot::ShowFile, Spot::Ignore]);
+        for (place, &spot) in offered.iter().enumerate() {
+            let (x, y, wide, _) = button_area(place);
+            assert_eq!(spot_at(x + 5, y + 5, HEIGHT, &offered), Some(spot));
+            assert_eq!(spot_at(x + wide + 2, y + 5, HEIGHT, &offered), None);
+        }
+        report.path.clear();
+        assert_eq!(buttons(&report), [Spot::Copy, Spot::Ignore]);
+        assert_eq!(spot_at(50, PANEL + 5, HEIGHT, &[]), Some(Spot::Newest));
+        assert_eq!(spot_at(50, LIST + ROW + 1, HEIGHT, &[]), Some(Spot::Row(1)));
         assert_eq!(rows(HEIGHT), 5);
     }
 }

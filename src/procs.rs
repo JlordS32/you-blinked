@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::core::{s, w, PWSTR};
@@ -9,12 +11,12 @@ use windows::Wdk::System::Threading::{
     PROCESSINFOCLASS,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+    CloseHandle, FILETIME, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING, WAIT_OBJECT_0,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_BASIC_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 
 use crate::clock;
@@ -22,6 +24,9 @@ use crate::clock;
 type NextProcess = unsafe extern "system" fn(HANDLE, u32, u32, u32, *mut HANDLE) -> NTSTATUS;
 
 const KEEP_DEAD: Duration = Duration::from_secs(15 * 60);
+const MOST_DEAD: usize = 5000;
+const LONGEST_COMMAND: usize = 16 * 1024;
+const HELPERS: [&str; 2] = ["conhost.exe", "OpenConsole.exe"];
 const DETAIL_TRIES: u8 = 5;
 
 #[repr(C)]
@@ -50,6 +55,8 @@ pub struct Proc {
     pub path: String,
     pub command: String,
     pub tries: u8,
+    pub ended: Option<i64>,
+    pub handle: Option<Arc<OwnedHandle>>,
     pub died: Option<Instant>,
     pub seen: u64,
 }
@@ -59,8 +66,13 @@ impl Proc {
         self.name.eq_ignore_ascii_case(name)
     }
 
-    pub fn is_dead(&self) -> bool {
-        self.died.is_some()
+    pub fn ended(&self) -> Option<i64> {
+        let handle = match &self.handle {
+            Some(handle) if self.ended.is_none() => HANDLE(handle.as_raw_handle()),
+            _ => return self.ended,
+        };
+        let finished = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+        finished.then(|| times(handle)).flatten().map(|(_, ended)| ended)
     }
 }
 
@@ -93,6 +105,8 @@ impl Procs {
         for pid in gone {
             self.bury(pid, now);
         }
+        let too_many = self.dead.len().saturating_sub(MOST_DEAD);
+        self.dead.drain(..too_many);
         self.dead.retain(|p| p.died.is_some_and(|d| now - d < KEEP_DEAD));
     }
 
@@ -156,6 +170,8 @@ impl Procs {
 
     fn bury(&mut self, pid: u32, now: Instant) {
         if let Some(mut proc) = self.live.remove(&pid) {
+            proc.ended = proc.ended().or_else(|| Some(clock::now()));
+            proc.handle = None;
             proc.died = Some(now);
             self.dead.push(proc);
         }
@@ -174,6 +190,11 @@ impl Procs {
             self.all().filter(|p| p.is(name) && (from..=to).contains(&p.created)).collect();
         found.sort_by_key(|p| std::cmp::Reverse(p.created));
         found
+    }
+
+    pub fn living_children(&self, proc: &Proc) -> Vec<u32> {
+        let is_child = |p: &&Proc| p.parent == proc.pid && p.created >= proc.created;
+        self.live.values().filter(is_child).map(|p| p.pid).collect()
     }
 
     pub fn chain(&self, proc: &Proc) -> Vec<Proc> {
@@ -237,27 +258,38 @@ impl Drop for Newborns {
     }
 }
 
+fn times(handle: HANDLE) -> Option<(i64, i64)> {
+    let mut times = [FILETIME::default(); 4];
+    let [created, ended, kernel, user] = &mut times;
+    unsafe { GetProcessTimes(handle, created, ended, kernel, user) }.ok()?;
+    Some((clock::join(times[0]), clock::join(times[1])))
+}
+
 fn describe(handle: HANDLE) -> Option<Proc> {
     let mut basic = PROCESS_BASIC_INFORMATION::default();
-    let mut times = [FILETIME::default(); 4];
-    let [created, exited, kernel, user] = &mut times;
-    unsafe {
-        let size = size_of_val(&basic) as u32;
-        let asked = &raw mut basic;
-        NtQueryInformationProcess(handle, ProcessBasicInformation, asked.cast(), size, &mut 0).ok().ok()?;
-        GetProcessTimes(handle, created, exited, kernel, user).ok()?;
-    }
+    let size = size_of_val(&basic) as u32;
+    let asked = (&raw mut basic).cast();
+    unsafe { NtQueryInformationProcess(handle, ProcessBasicInformation, asked, size, &mut 0) }.ok().ok()?;
     let mut proc = Proc {
         pid: basic.UniqueProcessId as u32,
         parent: basic.InheritedFromUniqueProcessId as u32,
-        created: clock::join(times[0]),
+        created: times(handle)?.0,
         ..Default::default()
     };
     read_details(&mut proc, handle);
     let path =
         if proc.path.is_empty() { text_about(handle, ProcessImageFileName) } else { proc.path.clone() };
     proc.name = path.rsplit('\\').next()?.to_string();
+    if HELPERS.iter().any(|h| proc.is(h)) {
+        proc.handle = keep_open(proc.pid);
+    }
     (!proc.name.is_empty()).then_some(proc)
+}
+
+fn keep_open(pid: u32) -> Option<Arc<OwnedHandle>> {
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    let handle = unsafe { OpenProcess(rights, false, pid) }.ok()?;
+    Some(Arc::new(unsafe { OwnedHandle::from_raw_handle(handle.0) }))
 }
 
 fn unicode(text: &UNICODE_STRING) -> String {
@@ -286,7 +318,8 @@ fn image_path(handle: HANDLE) -> String {
 }
 
 fn command_line(handle: HANDLE) -> String {
-    text_about(handle, ProcessCommandLineInformation).trim().to_string()
+    let text = text_about(handle, ProcessCommandLineInformation);
+    text.trim().chars().take(LONGEST_COMMAND).collect()
 }
 
 fn text_about(handle: HANDLE, what: PROCESSINFOCLASS) -> String {

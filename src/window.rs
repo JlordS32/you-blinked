@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Result, HSTRING, PCWSTR};
@@ -10,22 +10,20 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::explain::{self, Mailbox, News};
 use crate::report::Report;
-use crate::tasks::{self, Task};
 use crate::view::Spot;
-use crate::{system, tray, view, watch};
+use crate::{keeper, settings, system, tray, view, watch};
 
 const CLASS: PCWSTR = w!("YouBlinkedWindow");
 const TITLE: PCWSTR = w!("You Blinked");
 const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 
-const TASK_FOUND: u32 = WM_APP + 2;
 const COME_FORWARD: u32 = WM_APP + 3;
-const CHECK: usize = 1;
-const CHECK_EVERY: u32 = 50;
 const BLINK: usize = 2;
 const BLINK_FRAME: u32 = 15;
 const COPIED: usize = 3;
+const COPY_COMMAND: usize = 100;
 const COPIED_TIME: u32 = 1500;
 const BLINK_TIME: Duration = Duration::from_millis(320);
 const KEEP: usize = 200;
@@ -36,11 +34,12 @@ struct App {
     reports: Vec<Report>,
     selected: Option<u64>,
     scroll: usize,
-    next_id: u64,
+    unseen: usize,
+    ignored: Vec<String>,
     blink: Option<Instant>,
     copied: bool,
-    send: Sender<(u64, Option<Task>)>,
-    found: Receiver<(u64, Option<Task>)>,
+    mailbox: Mailbox,
+    news: Receiver<News>,
 }
 
 thread_local! {
@@ -70,19 +69,6 @@ pub fn run() -> Result<()> {
             ..Default::default()
         };
         RegisterClassW(&class);
-        let (send, found) = channel();
-        APP.set(Some(App {
-            icon,
-            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
-            reports: vec![],
-            selected: None,
-            scroll: 0,
-            next_id: 1,
-            blink: None,
-            copied: false,
-            send,
-            found,
-        }));
         let window = CreateWindowExW(
             Default::default(),
             CLASS,
@@ -97,11 +83,25 @@ pub fn run() -> Result<()> {
             Some(module.into()),
             None,
         )?;
+        let (send, news) = channel();
+        let mailbox = Mailbox { send, window: window.0 as isize };
+        APP.set(Some(App {
+            icon,
+            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            reports: vec![],
+            selected: None,
+            scroll: 0,
+            unseen: 0,
+            ignored: settings::ignored(),
+            blink: None,
+            copied: false,
+            mailbox: mailbox.clone(),
+            news,
+        }));
         fit_to_screen(window);
         tray::show(window, icon, "You Blinked is watching");
-        watch::start();
-        SetTimer(Some(window), CHECK, CHECK_EVERY, None);
-        if !std::env::args().any(|a| a == system::QUIET) {
+        watch::start(keeper::start(explain::start(mailbox)));
+        if !std::env::args().any(|a| a == settings::QUIET) {
             let _ = ShowWindow(window, SW_SHOWNORMAL);
         }
         let mut msg = MSG::default();
@@ -109,7 +109,6 @@ pub fn run() -> Result<()> {
             DispatchMessageW(&msg);
         }
         watch::stop();
-        tray::remove(window);
     }
     Ok(())
 }
@@ -177,44 +176,101 @@ fn redraw_eye(window: HWND) {
     let _ = unsafe { InvalidateRect(Some(window), Some(&r), false) };
 }
 
-fn check(window: HWND) {
-    let seen = watch::check();
-    if seen.is_empty() {
-        return;
-    }
-    let scheduler = tasks::scheduler_pid();
+fn read_news(window: HWND) {
+    let (mut caught, mut failed) = (None, false);
     with_app(|app| {
-        for sighting in seen {
-            app.add(window, Report::new(app.next_id, sighting, scheduler));
+        while let Ok(news) = app.news.try_recv() {
+            match news {
+                News::Report(report) if app.ignored.contains(&report.key) => {}
+                News::Report(report) => {
+                    caught = Some(report.clone());
+                    app.add(*report);
+                }
+                News::Task(id, task) => {
+                    if let Some(report) = app.reports.iter_mut().find(|r| r.id == id) {
+                        report.explain_task(task);
+                    }
+                }
+                News::Switched { id, on, done } => {
+                    failed |= !done;
+                    app.task_switched(id, on, done);
+                }
+            }
         }
-        app.blink = Some(Instant::now());
-        unsafe { SetTimer(Some(window), BLINK, BLINK_FRAME, None) };
+        if caught.is_some() {
+            app.blink = Some(Instant::now());
+            unsafe { SetTimer(Some(window), BLINK, BLINK_FRAME, None) };
+        }
     });
+    if let Some(report) = caught {
+        let icon = with_app(|app| app.icon).unwrap_or_default();
+        tray::show(window, icon, &format!("You Blinked\nLast: {}", report.name));
+        if settings::notifies() && !is_in_front(window) {
+            tray::say(window, &report.headline(), &report.why);
+        }
+    }
+    refresh(window);
+    if failed {
+        tell(window, "The task could not be changed. Windows may need an administrator for it.");
+    }
+}
+
+fn is_in_front(window: HWND) -> bool {
+    unsafe { GetForegroundWindow() == window }
+}
+
+fn refresh(window: HWND) {
+    let title = with_app(|app| app.current().map(|r| format!("{} - You Blinked", r.headline()))).flatten();
+    let title = HSTRING::from(title.unwrap_or_else(|| "You Blinked".into()));
+    let _ = unsafe { SetWindowTextW(window, &title) };
     redraw(window);
 }
 
+fn tell(window: HWND, words: &str) {
+    unsafe { MessageBoxW(Some(window), &HSTRING::from(words), TITLE, MB_OK | MB_ICONINFORMATION) };
+}
+
+fn ask(window: HWND, words: &str) -> bool {
+    let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2;
+    unsafe { MessageBoxW(Some(window), &HSTRING::from(words), TITLE, style) == IDYES }
+}
+
 impl App {
-    fn add(&mut self, window: HWND, mut report: Report) {
-        self.next_id += 1;
-        if let Some(old) = self.reports.iter().rfind(|r| r.same_program(&report)) {
-            report.times = old.times + 1;
-        }
-        if let Some(program) = report.task_program.clone() {
-            let (send, id, window) = (self.send.clone(), report.id, window.0 as isize);
-            std::thread::spawn(move || {
-                let _ = send.send((id, tasks::find(&program)));
-                let _ = unsafe { PostMessageW(Some(HWND(window as _)), TASK_FOUND, WPARAM(0), LPARAM(0)) };
-            });
-        }
-        tray::show(window, self.icon, &format!("You Blinked\nLast: {}", report.name));
-        let title = HSTRING::from(format!("{} {} - You Blinked", report.opening(), report.name));
-        let _ = unsafe { SetWindowTextW(window, &title) };
+    fn add(&mut self, mut report: Report) {
+        report.compare_with(&self.reports);
         self.reports.push(report);
         if self.reports.len() > KEEP {
             let oldest = self.reports.remove(0);
             self.selected = self.selected.filter(|&id| id != oldest.id);
         }
-        self.scroll = if self.selected.is_some() { self.scroll + 1 } else { 0 };
+        if self.selected.is_some() {
+            self.scroll += 1;
+            self.unseen += 1;
+        } else {
+            self.show_newest();
+        }
+    }
+
+    fn show_newest(&mut self) {
+        (self.selected, self.scroll, self.unseen, self.copied) = (None, 0, 0, false);
+    }
+
+    fn task_switched(&mut self, id: u64, on: bool, done: bool) {
+        let path = self.reports.iter().find(|r| r.id == id).and_then(|r| Some(r.task.as_ref()?.path.clone()));
+        for report in self.reports.iter_mut().filter(|_| done) {
+            if let Some(mut task) = report.task.clone().filter(|t| Some(&t.path) == path.as_ref()) {
+                (task.on, task.next) = (on, None);
+                report.explain_task(Some(task));
+            }
+        }
+    }
+
+    fn ignore_current(&mut self) {
+        let Some(key) = self.current().map(|r| r.key.clone()) else { return };
+        self.reports.retain(|r| r.key != key);
+        self.ignored.push(key);
+        settings::ignore(&self.ignored);
+        self.show_newest();
     }
 
     fn openness(&self) -> f32 {
@@ -229,21 +285,11 @@ impl App {
     }
 
     fn pick(&mut self, from_newest: usize) {
-        if let Some(report) = self.reports.iter().rev().nth(from_newest) {
-            self.selected = (from_newest > 0).then_some(report.id);
-            self.copied = false;
-        }
-    }
-
-    fn click(&mut self, window: HWND, spot: Spot) {
-        match spot {
-            Spot::Row(row) => self.pick(row + self.scroll),
-            Spot::Copy => self.copy(window),
-            Spot::ShowFile => {
-                if let Some(report) = self.current().filter(|r| !r.path.is_empty()) {
-                    system::show_in_folder(&report.path);
-                }
-            }
+        let Some(id) = self.reports.iter().rev().nth(from_newest).map(|r| r.id) else { return };
+        if from_newest == 0 {
+            self.show_newest();
+        } else {
+            (self.selected, self.copied) = (Some(id), false);
         }
     }
 
@@ -268,16 +314,61 @@ impl App {
     }
 }
 
+fn act(window: HWND, spot: Spot) {
+    match spot {
+        Spot::Row(row) => with_app(|app| app.pick(row + app.scroll)).unwrap_or_default(),
+        Spot::Newest => with_app(App::show_newest).unwrap_or_default(),
+        Spot::Copy => with_app(|app| app.copy(window)).unwrap_or_default(),
+        Spot::ShowFile => {
+            let file = with_app(|app| app.current().map(|r| r.file().to_string())).flatten();
+            if let Some(file) = file.filter(|f| !f.is_empty()) {
+                system::show_in_folder(&file);
+            }
+        }
+        Spot::SwitchTask => switch_task(window),
+        Spot::Ignore => {
+            let name = with_app(|app| app.current().map(|r| r.name.clone())).flatten();
+            let words = |n| {
+                format!("Ignore {n} from now on?\n\nTo undo this, right-click the eye next to the clock.")
+            };
+            if name.is_some_and(|n| ask(window, &words(n))) {
+                with_app(App::ignore_current);
+            }
+        }
+    }
+    refresh(window);
+}
+
+fn switch_task(window: HWND) {
+    let found = with_app(|app| {
+        let report = app.current()?;
+        Some((app.mailbox.clone(), report.id, report.task.clone()?))
+    });
+    let Some((mailbox, id, task)) = found.flatten() else { return };
+    let name = task.name();
+    let words = if task.on {
+        format!("Turn off the scheduled task \"{name}\"?\n\nIt won't run again until you turn it back on. If it installs updates, those stop too.")
+    } else {
+        format!("Turn the scheduled task \"{name}\" back on?")
+    };
+    if ask(window, &words) {
+        explain::switch_task(mailbox, id, task.path, !task.on);
+    }
+}
+
 fn spot(window: HWND, x: i32, y: i32) -> Option<Spot> {
     let page = page(window);
     let side = |n: i32| (n as f32 / page.scale) as i32;
-    let spot = view::spot_at(side(x), side(y), page.height)?;
-    with_app(|app| match spot {
-        Spot::Row(row) => row + app.scroll < app.reports.len(),
-        Spot::Copy => !app.reports.is_empty(),
-        Spot::ShowFile => app.current().is_some_and(|r| !r.path.is_empty()),
+    with_app(|app| {
+        let buttons = app.current().map(view::buttons).unwrap_or_default();
+        let spot = view::spot_at(side(x), side(y), page.height, &buttons)?;
+        let is_real = match spot {
+            Spot::Row(row) => row + app.scroll < app.reports.len(),
+            Spot::Newest => app.unseen > 0,
+            _ => true,
+        };
+        is_real.then_some(spot)
     })?
-    .then_some(spot)
 }
 
 fn choose_cursor(window: HWND) {
@@ -300,15 +391,19 @@ fn press_key(window: HWND, key: u16) {
         VK_UP => with_app(|app| app.step(false, rows)).unwrap_or_default(),
         VK_DOWN => with_app(|app| app.step(true, rows)).unwrap_or_default(),
         VK_C if control => with_app(|app| app.copy(window)).unwrap_or_default(),
-        VK_RETURN => with_app(|app| app.click(window, Spot::ShowFile)).unwrap_or_default(),
+        VK_HOME => act(window, Spot::Newest),
+        VK_RETURN => act(window, Spot::ShowFile),
+        VK_DELETE if with_app(|app| app.current().is_some()).unwrap_or(false) => act(window, Spot::Ignore),
         _ => return,
     }
-    redraw(window);
+    refresh(window);
 }
 
 fn hide(window: HWND) {
     let _ = unsafe { ShowWindow(window, SW_HIDE) };
-    if system::first_time_in_tray() {
+    with_app(App::show_newest);
+    refresh(window);
+    if settings::first_time_in_tray() {
         tray::say(
             window,
             "Still watching",
@@ -334,6 +429,7 @@ fn paint(window: HWND) {
                 scroll: app.scroll,
                 openness: app.openness(),
                 copied: app.copied,
+                unseen: app.unseen,
                 scale: page.scale,
                 width: page.width,
                 height: page.height,
@@ -348,11 +444,26 @@ fn paint(window: HWND) {
     }
 }
 
+fn choose_from_menu(window: HWND) {
+    match tray::menu(window, with_app(|app| app.ignored.len()).unwrap_or(0)) {
+        tray::OPEN => bring_back(window),
+        tray::START_WITH_WINDOWS => settings::start_with_windows(!settings::starts_with_windows()),
+        tray::NOTIFY => settings::notify(!settings::notifies()),
+        tray::FORGET_IGNORED => {
+            with_app(|app| app.ignored.clear());
+            settings::ignore(&[]);
+        }
+        tray::QUIT => {
+            let _ = unsafe { DestroyWindow(window) };
+        }
+        _ => {}
+    }
+}
+
 unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         WM_PAINT => paint(window),
         WM_ERASEBKGND => return LRESULT(1),
-        WM_TIMER if w.0 == CHECK => check(window),
         WM_TIMER if w.0 == BLINK => {
             with_app(|app| {
                 if app.blink.is_some_and(|b| b.elapsed() >= BLINK_TIME) {
@@ -362,20 +473,10 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             });
             redraw_eye(window);
         }
-        TASK_FOUND => {
-            with_app(|app| {
-                while let Ok((id, task)) = app.found.try_recv() {
-                    if let Some(report) = app.reports.iter_mut().find(|r| r.id == id) {
-                        report.explain_task(task);
-                    }
-                }
-            });
-            redraw(window);
-        }
+        explain::NEWS => read_news(window),
         WM_LBUTTONDOWN => {
             if let Some(spot) = spot(window, l.0 as i16 as i32, (l.0 >> 16) as i16 as i32) {
-                with_app(|app| app.click(window, spot));
-                redraw(window);
+                act(window, spot);
             }
         }
         WM_MOUSEWHEEL => {
@@ -394,6 +495,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             with_app(|app| app.copied = false);
             redraw(window);
         }
+        WM_COMMAND if w.0 == COPY_COMMAND => act(window, Spot::Copy),
         WM_KEYDOWN => press_key(window, w.0 as u16),
         WM_SIZE => redraw(window),
         WM_SETCURSOR if l.0 as u16 as u32 == HTCLIENT => {
@@ -408,18 +510,14 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 POINT { x: wide.min(area.right - area.left), y: high.min(area.bottom - area.top) };
         }
         WM_CLOSE => hide(window),
-        WM_DESTROY => PostQuitMessage(0),
+        WM_DESTROY => {
+            tray::remove(window);
+            PostQuitMessage(0);
+        }
         COME_FORWARD => bring_back(window),
         tray::MESSAGE => match l.0 as u32 {
             WM_LBUTTONUP => bring_back(window),
-            WM_RBUTTONUP => match tray::menu(window, system::starts_with_windows()) {
-                tray::OPEN => bring_back(window),
-                tray::START_WITH_WINDOWS => system::start_with_windows(!system::starts_with_windows()),
-                tray::QUIT => {
-                    let _ = DestroyWindow(window);
-                }
-                _ => {}
-            },
+            WM_RBUTTONUP => choose_from_menu(window),
             _ => {}
         },
         _ => {

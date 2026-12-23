@@ -22,13 +22,14 @@ jobs:
       - run: scripts/screenshots.ps1
         shell: pwsh
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: youblinked
           path: |
             target/release/youblinked.exe
             shots/*
       - name: Keep the pictures on the ci-shots branch
-        if: github.event_name == 'push'
+        if: always() && github.event_name == 'push'
         shell: bash
         run: |
           cd shots

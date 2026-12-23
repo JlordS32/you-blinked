@@ -66,7 +66,7 @@ pub fn why(chain: &[Proc], scheduler: Option<u32>) -> (Why, usize) {
     (Why::ParentGone, chain.len() - 1)
 }
 
-pub fn script(proc: &Proc) -> Option<String> {
+pub fn script(proc: &Proc) -> Option<(String, Option<String>)> {
     if !is_one_of(proc, &SCRIPT_RUNNERS) {
         return None;
     }
@@ -81,9 +81,12 @@ pub fn script(proc: &Proc) -> Option<String> {
         .min()?;
     let quoted = lower[end..].starts_with(['"', '\'']);
     let from = text[..start]
-        .rfind(|c: char| "\\/\"'".contains(c) || (!quoted && c.is_whitespace()))
+        .rfind(|c: char| "\"'".contains(c) || (!quoted && c.is_whitespace()))
         .map_or(0, |i| i + 1);
-    (from < start).then(|| text[from..end].to_string())
+    let file = &text[from..end];
+    let name = file.rsplit(['\\', '/']).next()?.to_string();
+    let is_full = file.get(1..3) == Some(":\\") || file.starts_with("\\\\");
+    (name.len() > 3 && !name.starts_with('.')).then(|| (name, is_full.then(|| file.to_string())))
 }
 
 pub fn stem(name: &str) -> &str {
@@ -109,7 +112,7 @@ mod tests {
     }
 
     fn run(name: &str, command: &str) -> Option<String> {
-        script(&Proc { name: name.into(), command: command.into(), ..Default::default() })
+        script(&Proc { name: name.into(), command: command.into(), ..Default::default() }).map(|s| s.0)
     }
 
     #[test]
@@ -138,6 +141,19 @@ mod tests {
         assert_eq!(run("node.exe", "node config.json"), None);
         assert_eq!(run("cmd.exe", "cmd /c ping localhost"), None);
         assert_eq!(run("ping.exe", "ping a.bat"), None);
+    }
+
+    #[test]
+    fn finds_where_the_script_is() {
+        let at = |command: &str| {
+            script(&Proc { name: "cmd.exe".into(), command: command.into(), ..Default::default() }).unwrap().1
+        };
+        assert_eq!(
+            at(r#"cmd /c ""C:\My Tools\night update.bat" now""#).unwrap(),
+            r"C:\My Tools\night update.bat"
+        );
+        assert_eq!(at(r"cmd /c C:\x\go.cmd").unwrap(), r"C:\x\go.cmd");
+        assert_eq!(at("cmd /c go.cmd"), None);
     }
 
     #[test]

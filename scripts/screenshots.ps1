@@ -15,17 +15,32 @@ public static class Win {
 "@
 [void][Win]::SetProcessDPIAware()
 New-Item -ItemType Directory -Force shots | Out-Null
+$failed = @()
+
+function Get-AppWindow { [Win]::FindWindow("YouBlinkedWindow", [IntPtr]::Zero) }
 
 function Save-Window($name) {
-    $window = [Win]::FindWindow("YouBlinkedWindow", [IntPtr]::Zero)
     $r = New-Object Win+Rect
-    [void][Win]::GetWindowRect($window, [ref]$r)
+    [void][Win]::GetWindowRect((Get-AppWindow), [ref]$r)
     $bitmap = New-Object System.Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     $dc = $graphics.GetHdc()
-    [void][Win]::PrintWindow($window, $dc, 2)
+    [void][Win]::PrintWindow((Get-AppWindow), $dc, 2)
     $graphics.ReleaseHdc($dc)
     $bitmap.Save((Join-Path (Resolve-Path shots) "$name.png"))
+}
+
+function Press-Key($key) { [void][Win]::SendMessage((Get-AppWindow), 0x100, [IntPtr]$key, [IntPtr]::Zero) }
+
+function Test-Answer($name, $expected) {
+    Save-Window $name
+    [void][Win]::SendMessage((Get-AppWindow), 0x111, [IntPtr]100, [IntPtr]::Zero)
+    $text = Get-Clipboard -Raw
+    "--- $name"
+    $text
+    foreach ($part in $expected) {
+        if (-not "$text".Contains($part)) { $script:failed += "$name is missing: $part" }
+    }
 }
 
 function Set-Terminal($console, $terminal) {
@@ -35,22 +50,43 @@ function Set-Terminal($console, $terminal) {
     Set-ItemProperty -LiteralPath $key -Name DelegationTerminal -Value $terminal
 }
 
-$demo = "C:\ProgramData\Acme\Updater"
+$demo = "C:\ProgramData\Acme"
 New-Item -ItemType Directory -Force $demo | Out-Null
 Set-Content "$demo\check-for-updates.bat" "@ping -n 2 127.0.0.1 >nul"
-Set-Content "$demo\sync.ps1" "Start-Sleep -Milliseconds 700"
+Set-Content "$demo\sync-notes.ps1" "Start-Sleep -Milliseconds 700"
+Set-Content "$demo\launcher.cs" @"
+using System.Diagnostics;
+using System.Reflection;
+[assembly: AssemblyTitle("Acme Launcher")]
+public static class Launcher {
+    public static void Main(string[] a) {
+        Process.Start(new ProcessStartInfo(a[0], string.Join(" ", a, 1, a.Length - 1)) { UseShellExecute = false });
+        System.Threading.Thread.Sleep(15000);
+    }
+}
+"@
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$demo\AcmeLauncher.exe" "$demo\launcher.cs"
+Set-Content "$demo\noise.ps1" @'
+while (1) {
+    $info = New-Object Diagnostics.ProcessStartInfo cmd.exe, "/c rem hidden noise"
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    [void][Diagnostics.Process]::Start($info)
+    Start-Sleep -Milliseconds 150
+}
+'@
 
 runas /trustlevel:0x20000 (Resolve-Path target\release\youblinked.exe).Path
 Start-Sleep 3
 $app = Get-Process youblinked
-$noise = Start-Process powershell.exe "-Command while (1) { cmd /c rem background noise; Start-Sleep -Milliseconds 300 }" -WindowStyle Hidden -PassThru
+$noise = Start-Process powershell.exe "-File $demo\noise.ps1" -WindowStyle Hidden -PassThru
 Save-Window "waiting"
 
 $classic = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"
 Set-Terminal $classic $classic
-Start-Process cmd.exe "/c ping -n 2 127.0.0.1"
+Start-Process "$demo\AcmeLauncher.exe" "cmd.exe /c ping -n 2 127.0.0.1"
 Start-Sleep 4
-Save-Window "classic"
+Test-Answer "classic" "Command Prompt", "Acme Launcher started it", "Microsoft"
 
 $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$demo\check-for-updates.bat`""
 $trigger = New-ScheduledTaskTrigger -Daily -At 3pm
@@ -59,25 +95,36 @@ $description = "Keeps your Acme software up to date."
 Register-ScheduledTask "Acme Update Check" -TaskPath "\Acme\" -Action $action -Trigger $trigger -Principal $principal -Description $description | Out-Null
 Start-ScheduledTask "\Acme\Acme Update Check"
 Start-Sleep 7
-Save-Window "task"
+Test-Answer "task" "That was check-for-updates.bat", "Acme Update Check", "Script: $demo\check-for-updates.bat"
+
+$code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("Start-Sleep 1; Write-Host 'Hello from Acme'"))
+Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -EncodedCommand $code"
+Start-Sleep 6
+Test-Answer "hidden-command" "Hidden command: Start-Sleep 1; Write-Host 'Hello from Acme'"
 
 Set-Terminal "{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}" "{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}"
-Get-AppxPackage *WindowsTerminal* | Select-Object Name, Version | Out-Host
-Start-Process powershell.exe "-File $demo\sync.ps1"
-Start-Sleep 8
-Get-Process WindowsTerminal, OpenConsole, conhost -ErrorAction SilentlyContinue | Out-Host
-Save-Window "terminal"
+Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -File $demo\sync-notes.ps1"
+Start-Sleep 9
+Test-Answer "terminal" "That was sync-notes.ps1", "Acme Launcher started it"
 
-$copyButton = (425 -shl 16) -bor 60
-$window = [Win]::FindWindow("YouBlinkedWindow", [IntPtr]::Zero)
-[void][Win]::SendMessage($window, 0x201, [IntPtr]::Zero, [IntPtr]$copyButton)
-Save-Window "copied"
-"--- copied text"
-Get-Clipboard -Raw
-"---"
+Start-Process "$demo\AcmeLauncher.exe" "cmd.exe /c $demo\check-for-updates.bat"
+Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -File $demo\sync-notes.ps1"
+Start-Sleep 9
+Test-Answer "pair-second" "Acme Launcher started it"
+$second = (Get-Clipboard -Raw).Split("`n")[0]
+Press-Key 0x28
+Test-Answer "pair-first" "Acme Launcher started it"
+$first = (Get-Clipboard -Raw).Split("`n")[0]
+if ($first -eq $second) { $failed += "both flashes got the same name: $first" }
 
-$cpu = (Get-Process -Id $app.Id).TotalProcessorTime.TotalSeconds
-$started = (Get-Process -Id $app.Id).StartTime
-"CPU: {0:n2} s over {1:n0} s, memory {2:n1} MB" -f $cpu, ((Get-Date) - $started).TotalSeconds, ((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
+$cpu = $app.TotalProcessorTime.TotalSeconds
+Start-Sleep 10
+$app.Refresh()
+$idle = $app.TotalProcessorTime.TotalSeconds - $cpu
+"CPU: {0:n3} s over 10 s, memory {1:n1} MB" -f $idle, ($app.PrivateMemorySize64 / 1MB)
+
+$off = Start-Process target\release\youblinked.exe "--task-off `"\Acme\Acme Update Check`"" -PassThru -Wait
+if ($off.ExitCode -ne 0 -or (Get-ScheduledTask "Acme Update Check").State -ne "Disabled") { $failed += "the task was not turned off" }
 Unregister-ScheduledTask "Acme Update Check" -TaskPath "\Acme\" -Confirm:$false
 Stop-Process -Id $app.Id, $noise.Id
+if ($failed) { $failed | ForEach-Object { "::error::$_" }; exit 1 }
