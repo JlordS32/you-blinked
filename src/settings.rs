@@ -72,6 +72,10 @@ pub fn ignore(keys: &[String]) {
     write(OURS, IGNORED, REG_MULTI_SZ, &data);
 }
 
+pub fn is_in_temp() -> bool {
+    std::env::current_exe().is_ok_and(|path| path.starts_with(std::env::temp_dir()))
+}
+
 fn start_command() -> Option<String> {
     let path = std::env::current_exe().ok()?;
     Some(format!("\"{}\" {QUIET}", path.display()))

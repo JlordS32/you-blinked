@@ -1,0 +1,20 @@
+YOU BLINKED
+
+A window flashed and vanished. This tells you what it was and why.
+
+1. Move this folder somewhere you will keep it.
+2. Run youblinked.exe. There is nothing to install.
+3. Right-click the eye next to the clock and tick "Start with Windows".
+
+If Windows shows a blue "Windows protected your PC" box, choose More info,
+then Run anyway. The app is not signed, which is why Windows asks.
+
+If Smart App Control is on, Windows may block the app and offer no way past
+it. In that case this version will not run on your PC.
+
+To remove it: untick "Start with Windows", quit from the eye's menu, and
+delete this folder. To clear its settings too, delete the registry key
+HKEY_CURRENT_USER\Software\YouBlinked.
+
+Pictures, questions and source code:
+https://github.com/JlordS32/you-blinked

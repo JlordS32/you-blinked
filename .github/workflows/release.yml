@@ -2,16 +2,31 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   release:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v5
-      - name: Check that the tag matches Cargo.toml
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Read the version
         shell: bash
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Read the release notes
+        shell: bash
+        run: |
+          mkdir out
+          awk -v v="## $VERSION" 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has nothing for $VERSION"; exit 1; }
       - run: rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
       - run: cargo test --release --locked -- --test-threads 1
       - run: cargo build --release --locked --target x86_64-pc-windows-msvc
@@ -19,18 +34,33 @@ jobs:
       - name: Pack the downloads
         shell: pwsh
         run: |
-          New-Item -ItemType Directory out | Out-Null
+          $ErrorActionPreference = "Stop"
           foreach ($pair in @("x64", "x86_64"), @("arm64", "aarch64")) {
-            $folder = "you-blinked-$env:GITHUB_REF_NAME-$($pair[0])"
+            $folder = "you-blinked-$env:VERSION-$($pair[0])"
             New-Item -ItemType Directory $folder | Out-Null
-            Copy-Item "target/$($pair[1])-pc-windows-msvc/release/youblinked.exe", README.md, LICENSE, THIRD-PARTY.md $folder
+            Copy-Item "target/$($pair[1])-pc-windows-msvc/release/youblinked.exe" $folder
+            Copy-Item docs/read-me-first.txt "$folder/Read me first.txt"
+            Copy-Item LICENSE "$folder/Licence.txt"
+            Copy-Item THIRD-PARTY.md "$folder/Third-party licences.txt"
             Compress-Archive $folder "out/$folder.zip"
           }
-          Get-ChildItem out/*.zip | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Set-Content out/SHA256SUMS.txt
+      - name: Write the checksums
+        shell: bash
+        run: |
+          cd out
+          sha256sum --text *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Keep the rehearsal
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-rehearsal
+          path: |
+            out/*
+            notes.md
       - name: Publish the release
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          awk -v v="## ${GITHUB_REF_NAME#v}" 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" out/* --title "You Blinked ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        run: gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "You Blinked $VERSION" --notes-file notes.md

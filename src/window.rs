@@ -6,8 +6,10 @@ use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{LoadIconMetric, LIM_SMALL};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use accesskit::TreeUpdate;
@@ -63,6 +65,7 @@ pub fn run() -> Result<()> {
         let module = GetModuleHandleW(None)?;
         let icon =
             LoadIconW(Some(module.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
+        let small = LoadIconMetric(Some(module.into()), PCWSTR(1 as _), LIM_SMALL).unwrap_or(icon);
         let class = WNDCLASSW {
             lpfnWndProc: Some(on_message),
             hInstance: module.into(),
@@ -88,7 +91,7 @@ pub fn run() -> Result<()> {
         let (send, news) = channel();
         let mailbox = Mailbox { send, window: window.0 as isize };
         APP.set(Some(App {
-            icon,
+            icon: small,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             reports: vec![],
             selected: None,
@@ -103,7 +106,7 @@ pub fn run() -> Result<()> {
         }));
         access::start(window, accessible_tree);
         fit_to_screen(window);
-        tray::show(window, icon, "You Blinked is watching");
+        tray::show(window, small, "You Blinked is watching");
         watch::start(keeper::start(explain::start(mailbox)));
         if !std::env::args().any(|a| a == settings::QUIET) {
             let _ = ShowWindow(window, SW_SHOWNORMAL);
@@ -277,8 +280,7 @@ impl App {
         }
     }
 
-    fn ignore_current(&mut self) {
-        let Some(key) = self.current().map(|r| r.key.clone()) else { return };
+    fn ignore(&mut self, key: String) {
         self.reports.retain(|r| r.key != key);
         self.ignored.push(key);
         settings::ignore(&self.ignored);
@@ -363,12 +365,12 @@ fn act(window: HWND, spot: Spot) {
         }
         Spot::SwitchTask => switch_task(window),
         Spot::Ignore => {
-            let name = with_app(|app| app.current().map(|r| r.name.clone())).flatten();
-            let words = |n| {
-                format!("Ignore {n} from now on?\n\nTo undo this, right-click the eye next to the clock.")
-            };
-            if name.is_some_and(|n| ask(window, &words(n))) {
-                with_app(App::ignore_current);
+            let found = with_app(|app| app.current().map(|r| (r.name.clone(), r.key.clone()))).flatten();
+            let Some((name, key)) = found.filter(|(_, key)| !key.is_empty()) else { return };
+            let words =
+                format!("Ignore {name} from now on?\n\nTo undo this, right-click the eye next to the clock.");
+            if ask(window, &words) {
+                with_app(|app| app.ignore(key));
             }
         }
     }
@@ -480,6 +482,10 @@ fn paint(window: HWND) {
 fn choose_from_menu(window: HWND) {
     match tray::menu(window, with_app(|app| app.ignored.len()).unwrap_or(0)) {
         tray::OPEN => bring_back(window),
+        tray::START_WITH_WINDOWS if settings::is_in_temp() => tell(
+            window,
+            "You Blinked is running from a temporary folder. Unzip it somewhere you will keep it first.",
+        ),
         tray::START_WITH_WINDOWS => settings::start_with_windows(!settings::starts_with_windows()),
         tray::NOTIFY => settings::notify(!settings::notifies()),
         tray::FORGET_IGNORED => {
@@ -526,7 +532,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         WM_MOUSEWHEEL => {
             let rows = view::rows(page(window).height);
             with_app(|app| app.turn_wheel((w.0 >> 16) as i16 > 0, rows));
-            redraw(window);
+            refresh(window);
         }
         WM_DPICHANGED => {
             let r = &*(l.0 as *const RECT);
@@ -560,7 +566,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         }
         COME_FORWARD => bring_back(window),
         tray::MESSAGE => match l.0 as u32 {
-            WM_LBUTTONUP => bring_back(window),
+            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => bring_back(window),
             WM_RBUTTONUP => choose_from_menu(window),
             _ => {}
         },

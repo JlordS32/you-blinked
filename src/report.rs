@@ -8,9 +8,10 @@ use crate::clock;
 use crate::decode;
 use crate::keeper::Sighting;
 use crate::procs::Proc;
+use crate::script;
 use crate::signature::{self, Signature};
 use crate::startup;
-use crate::tasks::Task;
+use crate::tasks::{tidy, Task};
 use crate::why::{self, Why};
 
 #[derive(Clone, Debug, Default)]
@@ -39,9 +40,11 @@ impl Report {
     pub fn new(id: u64, seen: Sighting, scheduler: Option<u32>) -> (Self, Option<Proc>) {
         let culprit = &seen.chain[0];
         let friendly = friendly_name(culprit);
-        let (name, runner, script) = match why::script(culprit) {
-            Some((name, path)) => (name, Some(friendly), path),
-            None => (friendly, None, None),
+        let found = script::of(culprit);
+        let runner = found.is_some().then(|| friendly.clone());
+        let (name, script) = match found {
+            Some(script) => (script.name, script.path),
+            None => (friendly, None),
         };
         let (cause, origin) = why::why(&seen.chain, scheduler);
         let first = &seen.chain[origin.saturating_sub(1)];
@@ -61,7 +64,7 @@ impl Report {
                 ),
                 None => ("You opened it, or a shortcut did.".into(), "You or a shortcut".into()),
             },
-            Why::Windows => ("Windows itself started it.".into(), "Windows".into()),
+            Why::Windows => through_windows(&seen.chain[origin].name),
             Why::App => {
                 let app = friendly_name(&seen.chain[origin]);
                 (format!("{app} started it."), app)
@@ -71,18 +74,17 @@ impl Report {
                 "Starter already closed".into(),
             ),
         };
-        let maker = match signature::of(&culprit.path) {
-            _ if runner.is_some() => String::new(),
-            Some(Signature::By(who)) => format!("Signed by {who}."),
-            Some(Signature::Missing) => "Not signed, so there is no proof of who made it.".into(),
-            None => String::new(),
-        };
+        let maker = if runner.is_some() { String::new() } else { maker(culprit) };
         let command = if culprit.command.is_empty() { &culprit.path } else { &culprit.command };
         let what = script.as_ref().filter(|_| runner.is_some()).unwrap_or(&culprit.path);
         let what = if what.is_empty() { &name } else { what };
+        let mut key = format!("{what}|{name}|{}", seen.chain[origin].name).to_lowercase();
+        if script.is_none() && script::takes_commands(culprit) {
+            key += &format!("|{:016x}", fingerprint(&tidy(&culprit.command)));
+        }
         let report = Report {
             id,
-            key: format!("{what}|{name}|{}", seen.chain[origin].name).to_lowercase(),
+            key,
             name: name.clone(),
             runner,
             why,
@@ -100,6 +102,20 @@ impl Report {
             ..Default::default()
         };
         (report, task_program)
+    }
+
+    pub fn unknown(id: u64, at: i64, lasted: Duration) -> Self {
+        Report {
+            id,
+            name: "too quick to name".into(),
+            why: "A window flashed, but its program closed before I could read its name.".into(),
+            short: "Unknown".into(),
+            at,
+            lasted,
+            times: 1,
+            sure: true,
+            ..Default::default()
+        }
     }
 
     pub fn explain_task(&mut self, task: Option<Task>) {
@@ -123,6 +139,9 @@ impl Report {
     }
 
     pub fn compare_with(&mut self, earlier: &[Report]) {
+        if self.key.is_empty() {
+            return;
+        }
         let mut times: Vec<i64> = earlier.iter().filter(|r| r.key == self.key).map(|r| r.at).collect();
         times.push(self.at);
         self.times = times.len() as u32;
@@ -166,14 +185,21 @@ impl Report {
         if let Some(script) = &self.script {
             text += &format!("Script: {script}\n");
         }
-        text += &format!("Program: {}\nCommand: {}\n", self.path, self.command);
+        if !self.path.is_empty() {
+            text += &format!("Program: {}\n", self.path);
+        }
+        if !self.command.is_empty() {
+            text += &format!("Command: {}\n", self.command);
+        }
         if let Some(decoded) = &self.decoded {
             text += &format!("Hidden command: {decoded}\n");
         }
         if let Some(task) = &self.task {
             text += &format!("Task: {}\n", task.path);
         }
-        text += &format!("How it started: {}\n", self.trail);
+        if !self.trail.is_empty() {
+            text += &format!("How it started: {}\n", self.trail);
+        }
         text.replace('\n', "\r\n")
     }
 
@@ -188,6 +214,37 @@ impl Report {
         }
         facts
     }
+}
+
+fn through_windows(host: &str) -> (String, String) {
+    let words = match host.to_ascii_lowercase().as_str() {
+        "wininit.exe" | "winlogon.exe" => "Windows itself started it.",
+        "wmiprvse.exe" => {
+            "It was started through Windows' management service (WMI). Another program may have asked for it, and Windows doesn't say which."
+        }
+        _ => {
+            "It was started through a Windows service. Another program may have asked for it, and Windows doesn't say which."
+        }
+    };
+    (words.into(), "Through Windows".into())
+}
+
+fn maker(proc: &Proc) -> String {
+    match signature::of(&proc.path) {
+        Some(Signature::By(_)) if script::is_windows_shell(proc) => {
+            "This program is part of Windows. What matters is the command below.".into()
+        }
+        Some(Signature::By(who)) => format!("Signed by {who}."),
+        Some(Signature::Missing) => "Not signed, so there is no proof of who made it.".into(),
+        Some(Signature::Unconfirmed) => "It has a signature, but Windows could not confirm it.".into(),
+        None => String::new(),
+    }
+}
+
+fn fingerprint(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 fn rhythm(times: &[i64]) -> Option<String> {
@@ -268,6 +325,20 @@ mod tests {
         assert_eq!((r.name.as_str(), r.runner.as_deref()), ("go.bat", Some("Command Prompt")));
         assert!(r.facts().starts_with("0.4 s at "));
         assert!(task_program.is_none());
+    }
+
+    #[test]
+    fn different_commands_are_different_things() {
+        let key = |command: &str| {
+            let shell =
+                Proc { pid: 3, name: "powershell.exe".into(), command: command.into(), ..Default::default() };
+            let chain = vec![shell, Proc { pid: 2, name: "svchost.exe".into(), ..Default::default() }];
+            let seen = Sighting { chain, at: 0, lasted: Duration::ZERO, sure: true };
+            Report::new(1, seen, Some(2)).0.key
+        };
+        assert_ne!(key("powershell Get-Date"), key("powershell -w hidden -enc AAAA"));
+        assert_eq!(key("powershell  Get-Date"), key("powershell Get-Date"));
+        assert!(!key("powershell -p secret").contains("secret"));
     }
 
     #[test]

@@ -2,7 +2,9 @@
 name = "youblinked"
 version = "1.0.0"
 edition = "2021"
+rust-version = "1.88"
 license = "MIT"
+repository = "https://github.com/JlordS32/you-blinked"
 description = "A window flashed and vanished. This tells you what it was and why."
 build = "build.rs"
 

@@ -8,6 +8,7 @@ mod eye;
 mod keeper;
 mod procs;
 mod report;
+mod script;
 mod settings;
 mod signature;
 mod startup;

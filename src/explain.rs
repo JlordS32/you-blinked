@@ -1,6 +1,6 @@
 use std::sync::mpsc::{channel, Sender};
 
-use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{ERROR_CANCELLED, E_ACCESSDENIED, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::keeper::Sighting;
@@ -32,9 +32,14 @@ impl Mailbox {
 }
 
 pub fn start(mailbox: Mailbox) -> Sender<Sighting> {
-    let (send, seen) = channel();
+    let (send, seen) = channel::<Sighting>();
     std::thread::spawn(move || {
         for (id, sighting) in (1..).zip(seen) {
+            if sighting.chain.is_empty() {
+                let report = Report::unknown(id, sighting.at, sighting.lasted);
+                mailbox.post(News::Report(Box::new(report)));
+                continue;
+            }
             let (report, task_program) = Report::new(id, sighting, tasks::scheduler_pid());
             mailbox.post(News::Report(Box::new(report)));
             if let Some(program) = task_program {
@@ -48,14 +53,17 @@ pub fn start(mailbox: Mailbox) -> Sender<Sighting> {
 
 pub fn switch_task(mailbox: Mailbox, id: u64, path: String, on: bool) {
     std::thread::spawn(move || {
-        let done = match tasks::set_enabled(&path, on) {
-            Err(e) if e.code() == E_ACCESSDENIED => {
+        let done = tasks::set_enabled(&path, on).or_else(|e| match e.code() {
+            E_ACCESSDENIED => {
                 let flag = if on { TASK_ON } else { TASK_OFF };
-                system::run_as_admin(&format!("{flag} \"{path}\"")).is_ok()
+                system::run_as_admin(&format!("{flag} \"{path}\""))
             }
-            done => done.is_ok(),
-        };
-        mailbox.post(News::Switched { id, on, done });
+            _ => Err(e),
+        });
+        match done {
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => {}
+            done => mailbox.post(News::Switched { id, on, done: done.is_ok() }),
+        }
     });
 }
 

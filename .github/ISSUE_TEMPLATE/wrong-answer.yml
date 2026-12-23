@@ -1,0 +1,27 @@
+name: Wrong or missing answer
+description: It named the wrong program, or missed a flash
+body:
+  - type: markdown
+    attributes:
+      value: Remove passwords and private names from anything you paste here.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What flashed, and what did You Blinked say?
+      description: Press "Copy details" in the app and paste it here.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: You Blinked version and Windows version
+    validations:
+      required: true
+  - type: dropdown
+    id: terminal
+    attributes:
+      label: Where do your consoles open?
+      options:
+        - Windows Terminal
+        - The classic console window
+        - I am not sure

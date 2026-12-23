@@ -90,7 +90,7 @@ $classic = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"
 Set-Terminal $classic $classic
 Start-Process "$demo\AcmeLauncher.exe" "cmd.exe /c ping -n 2 127.0.0.1"
 Start-Sleep 4
-Test-Answer "classic" "Command Prompt", "Acme Launcher started it", "Microsoft"
+Test-Answer "classic" "Command Prompt", "Acme Launcher started it", "part of Windows"
 
 $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$demo\check-for-updates.bat`""
 $trigger = New-ScheduledTaskTrigger -Daily -At 3pm

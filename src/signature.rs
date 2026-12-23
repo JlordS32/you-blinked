@@ -1,8 +1,10 @@
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
 
-use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::core::{w, HRESULT, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    HANDLE, HWND, S_OK, TRUST_E_NOSIGNATURE, TRUST_E_PROVIDER_UNKNOWN, TRUST_E_SUBJECT_FORM_UNKNOWN,
+};
 use windows::Win32::Security::Cryptography::Catalog::{
     CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2, CryptCATAdminEnumCatalogFromHash,
     CryptCATAdminReleaseCatalogContext, CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext,
@@ -14,17 +16,20 @@ use windows::Win32::Security::WinTrust::*;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Signature {
     By(String),
+    Unconfirmed,
     Missing,
 }
 
 pub fn of(path: &str) -> Option<Signature> {
     let file = File::open(path).ok()?;
     let name = HSTRING::from(path);
-    let signer = by_itself(&name).or_else(|| by_catalog(&name, HANDLE(file.as_raw_handle())));
-    Some(signer.map_or(Signature::Missing, Signature::By))
+    Some(match by_itself(&name) {
+        Signature::Missing => by_catalog(&name, HANDLE(file.as_raw_handle())).unwrap_or(Signature::Missing),
+        found => found,
+    })
 }
 
-fn by_itself(path: &HSTRING) -> Option<String> {
+fn by_itself(path: &HSTRING) -> Signature {
     let mut file = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
         pcwszFilePath: PCWSTR(path.as_ptr()),
@@ -33,7 +38,7 @@ fn by_itself(path: &HSTRING) -> Option<String> {
     verify(WTD_CHOICE_FILE, WINTRUST_DATA_0 { pFile: &mut file })
 }
 
-fn by_catalog(path: &HSTRING, file: HANDLE) -> Option<String> {
+fn by_catalog(path: &HSTRING, file: HANDLE) -> Option<Signature> {
     unsafe {
         let mut admin = 0;
         CryptCATAdminAcquireContext2(&mut admin, None, w!("SHA256"), None, None).ok()?;
@@ -43,7 +48,7 @@ fn by_catalog(path: &HSTRING, file: HANDLE) -> Option<String> {
     }
 }
 
-unsafe fn find_catalog(admin: isize, path: &HSTRING, file: HANDLE) -> Option<String> {
+unsafe fn find_catalog(admin: isize, path: &HSTRING, file: HANDLE) -> Option<Signature> {
     let mut hash = [0u8; 64];
     let mut length = hash.len() as u32;
     CryptCATAdminCalcHashFromFileHandle2(admin, file, &mut length, Some(hash.as_mut_ptr()), None).ok()?;
@@ -66,13 +71,12 @@ unsafe fn find_catalog(admin: isize, path: &HSTRING, file: HANDLE) -> Option<Str
         hCatAdmin: admin,
         ..Default::default()
     };
-    let signer =
-        known.then(|| verify(WTD_CHOICE_CATALOG, WINTRUST_DATA_0 { pCatalog: &mut member })).flatten();
+    let signer = known.then(|| verify(WTD_CHOICE_CATALOG, WINTRUST_DATA_0 { pCatalog: &mut member }));
     let _ = CryptCATAdminReleaseCatalogContext(admin, catalog, 0);
     signer
 }
 
-fn verify(choice: WINTRUST_DATA_UNION_CHOICE, subject: WINTRUST_DATA_0) -> Option<String> {
+fn verify(choice: WINTRUST_DATA_UNION_CHOICE, subject: WINTRUST_DATA_0) -> Signature {
     let mut data = WINTRUST_DATA {
         cbStruct: size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
@@ -86,11 +90,17 @@ fn verify(choice: WINTRUST_DATA_UNION_CHOICE, subject: WINTRUST_DATA_0) -> Optio
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let nobody = HWND(-1isize as _);
     unsafe {
-        let valid = WinVerifyTrust(nobody, &mut action, (&raw mut data).cast()) == 0;
-        let name = valid.then(|| signer(data.hWVTStateData)).flatten();
+        let result = HRESULT(WinVerifyTrust(nobody, &mut action, (&raw mut data).cast()));
+        let found = match result {
+            S_OK => signer(data.hWVTStateData).map_or(Signature::Unconfirmed, Signature::By),
+            TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN => {
+                Signature::Missing
+            }
+            _ => Signature::Unconfirmed,
+        };
         data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(nobody, &mut action, (&raw mut data).cast());
-        name
+        found
     }
 }
 

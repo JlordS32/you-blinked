@@ -218,6 +218,7 @@ pub fn buttons(report: &Report) -> Vec<Spot> {
     let is_offered = |spot: &Spot| match spot {
         Spot::ShowFile => !report.file().is_empty(),
         Spot::SwitchTask => report.task.is_some(),
+        Spot::Ignore => !report.key.is_empty(),
         _ => true,
     };
     BUTTONS.into_iter().filter(is_offered).collect()
@@ -395,7 +396,7 @@ mod tests {
 
     #[test]
     fn finds_what_was_clicked() {
-        let mut report = Report { path: "a.exe".into(), ..Default::default() };
+        let mut report = Report { path: "a.exe".into(), key: "a".into(), ..Default::default() };
         let offered = buttons(&report);
         assert_eq!(offered, [Spot::Copy, Spot::ShowFile, Spot::Ignore]);
         for (place, &spot) in offered.iter().enumerate() {

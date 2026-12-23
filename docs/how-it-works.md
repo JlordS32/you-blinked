@@ -16,7 +16,8 @@ They pass messages one way: window, keeper, explainer, and back to the window. N
 
 | File | Job |
 | --- | --- |
-| `why.rs` | Finds who is to blame in a chain of processes, and the script a program ran |
+| `why.rs` | Finds who is to blame in a chain of processes |
+| `script.rs` | Finds the script that a shell or interpreter was told to run |
 | `tasks.rs` | Finds the scheduled task that started a program, and turns tasks on and off |
 | `startup.rs` | Finds the startup item that started a program |
 | `signature.rs` | Asks Windows who signed a program |
@@ -38,7 +39,15 @@ Windows sends an event each time a window appears, hides or closes (`SetWinEvent
 - For anything but a console: one second later its program has no window on screen, and neither has anything that program started. So splash screens and launchers are ignored.
 - It is not a File Explorer window, because those open when you ask.
 
-While a window is being watched, a timer checks it every 50 ms as well, because a program that is killed does not always send the closing event. The timer stops when there is nothing to watch.
+A window of a Store app belongs to `ApplicationFrameHost.exe`, so the app looks at the `CoreWindow` inside it to find the real program. If there is none, the flash is dropped rather than blamed on the frame.
+
+### What it cannot see
+
+If a program that already has a window on screen flashes a second one, the check for remaining windows drops it. If Windows Terminal is set to open new consoles as tabs in a window that is already there, no window appears at all, so there is nothing to notice.
+
+### Watching costs little
+
+On GitHub's Windows machine, with a hidden console starting every 150 ms as noise, the app used about 0.1 s of processor time in 10 s and 7.5 MB of memory. While a window is being watched, a timer checks it every 50 ms as well, because a program that is killed does not always send the closing event. The timer stops when there is nothing to watch.
 
 ## Knowing who it was
 
@@ -83,21 +92,27 @@ The app walks up from the program to its parent, and skips go-betweens such as `
 | The Task Scheduler service | A scheduled task, looked up by name |
 | `services.exe` | A Windows service |
 | `explorer.exe` | A startup item, if one matches. Otherwise you, or a shortcut. |
-| `svchost.exe` and similar | Windows itself |
+| `wininit.exe`, `winlogon.exe` | Windows itself |
+| `WmiPrvSE.exe` | Windows' management service. Any program can ask it to start something, so the app says that the trail is not complete. |
+| `svchost.exe`, `dllhost.exe`, `RuntimeBroker.exe` | A Windows service, with the same warning |
 | Anything else | That app |
 | Nobody, it already closed | The app says the trail ends there |
 
-If the program was running a script, the script's name is the headline, because "update.bat" says more than "Command Prompt". Then the signature is left out, since it would only say that Microsoft made Command Prompt.
+If the program was running a script, the script's name is the headline, because "update.bat" says more than "Command Prompt". Then the signature is left out, since it would only say that Microsoft made Command Prompt. When a shell ran a plain command, the app says that the shell is part of Windows and that the command is what matters, because a signed shell proves nothing about its command.
+
+Only a file in the position that runs counts as the script: the first word after `cmd /c`, the value of `-File`, or the first plain argument of Python or Node. A script that is merely mentioned, as in `del old.bat`, does not.
+
+If the owner of a window closed before it could be read, the app still reports the flash and says that it has no name for it. Such a flash cannot be ignored or counted, since there is nothing to recognise it by.
 
 ### Which task
 
-The app reads every scheduled task it is allowed to see and looks for one that runs the same program. Then either the arguments must match, or the task must have run within 15 seconds of that moment. A match in time wins over a match in arguments. If the arguments differ, the app says "most likely". Reading all tasks can take seconds, so each search has its own thread, and the answer is filled in when it arrives.
+The app reads every scheduled task it is allowed to see and looks for one that runs the same program. Then either the arguments must match, or the task must have run within 15 seconds of that moment. A match in time wins over a match in arguments. Unless both match, the app says "most likely". Reading all tasks can take seconds, so each search has its own thread, and the answer is filled in when it arrives.
 
 To turn a task off, the app tries as itself first. If Windows refuses, it starts a second copy of itself with `--task-off` and the task's path, and Windows asks for admin rights.
 
 ### Who signed it
 
-`WinVerifyTrust` checks the signature inside the file, and then the catalogues that Windows keeps for its own files. It uses only what is already on the PC, so nothing goes online. That also means a certificate that was withdrawn recently still counts.
+`WinVerifyTrust` checks the signature inside the file, and then the catalogues that Windows keeps for its own files. It uses only what is already on the PC, so nothing goes online. That also means a certificate that was withdrawn recently still counts. There are three answers: signed by someone, not signed, or signed in a way that Windows could not confirm.
 
 ## Privacy
 
@@ -107,7 +122,7 @@ These go in the registry under `HKEY_CURRENT_USER\Software\YouBlinked`:
 
 - whether to tell you about each flash
 - whether the "Still watching" hint was shown
-- what to ignore: the file and the program that started it, never the command line
+- what to ignore: the file and the program that started it. For a shell that ran a plain command, a 64-bit fingerprint of the command is added, so that ignoring one PowerShell command does not ignore them all. The command itself is never saved.
 
 "Start with Windows" adds one entry to the usual `Run` key.
 
@@ -120,3 +135,5 @@ These go in the registry under `HKEY_CURRENT_USER\Software\YouBlinked`:
 ## Releasing
 
 Raise the version in `Cargo.toml`, add it to `CHANGELOG.md`, and push a tag such as `v1.0.1`. `release.yml` tests, builds for x64 and ARM64, and publishes the zips with checksums.
+
+To rehearse, run the Release workflow by hand from the Actions tab. It does everything except publish, and keeps the zips and the notes as an artifact.

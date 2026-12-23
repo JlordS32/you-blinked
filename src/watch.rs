@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use windows::core::w;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -126,12 +127,13 @@ impl Watcher {
             return;
         }
         let mut pid = 0;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        unsafe {
+            let store_app = FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None);
+            GetWindowThreadProcessId(store_app.unwrap_or(hwnd), Some(&mut pid));
+        }
         let key = self.next_key;
         self.next_key += 1;
-        if kind == Kind::Terminal {
-            let _ = self.notes.send(Note::TerminalOpened { key, at });
-        }
+        let _ = self.notes.send(Note::Opened { key, at, kind });
         let flash = Flash { key, kind, pid, at, lasted: Duration::ZERO };
         self.open.push(Open { hwnd, flash, shown, gone: None });
         self.set_timer();

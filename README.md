@@ -51,11 +51,11 @@ You Blinked sits next to the clock and never looks away. When something flashes,
 
 ## Download
 
-1. Get the zip for your PC from [Releases](https://github.com/JlordS32/you-blinked/releases/latest). Pick **x64**, or **arm64** for a Windows on ARM laptop.
+1. Get the zip for your PC from [Releases](https://github.com/JlordS32/you-blinked/releases/latest). Pick **x64**, or **arm64** for a Windows on ARM laptop. The arm64 build has not been tried on a real device yet, so please say if something is off.
 2. Unzip it somewhere you will keep it, and run `youblinked.exe`. There is nothing to install.
 3. Right-click the eye next to the clock and tick **Start with Windows**, so it also catches what flashes when you sign in.
 
-The app is not signed, so Windows may show a blue "Windows protected your PC" box the first time. Choose **More info**, then **Run anyway**. You can check the zip against `SHA256SUMS.txt`, or [build it yourself](#build).
+The app is not signed, so Windows may show a blue "Windows protected your PC" box the first time. Choose **More info**, then **Run anyway**. If Smart App Control is on, Windows may block the app with no way past it. You can check the zip against `SHA256SUMS.txt`, or [build it yourself](#build).
 
 ## What it tells you
 
@@ -65,13 +65,13 @@ The app is not signed, so Windows may show a blue "Windows protected your PC" bo
 | Task Scheduler ran it for the task "Backup" | The scheduled task, what it is for and when it runs again |
 | It starts by itself when you sign in | The startup item, by name |
 | Discord started it | The app that opened it |
-| Signed by Microsoft Windows | Who made the program, checked by Windows |
+| Signed by Acme Software | Who made the program, checked by Windows |
 | Comes back about every 10 minutes | It has flashed three times or more, at a steady pace |
 | That was **most likely** ... | Several programs started at the same moment, so this is the best match |
 
 Then you can **copy the details**, **show the file**, **turn the task off** (and on again), or **ignore** it from now on.
 
-**Keys:** arrows pick a flash, Tab moves between the buttons, Ctrl+C copies, Home jumps to the newest, Esc hides the window.
+**Keys:** arrows pick a flash, Tab moves between the buttons, Ctrl+C copies, Delete ignores, Home jumps to the newest, Esc hides the window.
 
 ## Questions
 
@@ -81,7 +81,7 @@ Then you can **copy the details**, **show the file**, **turn the task off** (and
 
 **Does it need admin rights?** Not to watch. Windows asks for them only when you turn off a task that needs them.
 
-**What does it miss?** Anything that flashed before it was running, windows without a title bar, windows that stay longer than 5 seconds, and folders you open yourself. If a program closes within a few thousandths of a second, its name can be lost.
+**What does it miss?** Anything that flashed before it was running, windows without a title bar, windows that stay longer than 5 seconds, and folders you open yourself. If a program closes within a few thousandths of a second, its name can be lost. It also misses a second window from an app that is already open, and consoles that open as a tab in a Windows Terminal you already have.
 
 **Why not Linux or macOS?** [The plan](docs/plan.md#4-platforms) explains. In short, this is a Windows mystery.
 

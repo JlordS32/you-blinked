@@ -12,10 +12,11 @@ const TERMINAL_DELAY: i64 = 8 * clock::SECOND;
 const HANDOFF_DELAY: i64 = 3 * clock::SECOND;
 const SAME_MOMENT: i64 = clock::SECOND / 4;
 const CLEAR_LEAD: i64 = clock::SECOND / 20;
+const NOT_A_MYSTERY: [&str; 2] = ["explorer.exe", "ApplicationFrameHost.exe"];
 const MOST_CLAIMS: usize = 100;
 
 pub enum Note {
-    TerminalOpened { key: u64, at: i64 },
+    Opened { key: u64, at: i64, kind: Kind },
     Flashed(Flash),
 }
 
@@ -69,7 +70,8 @@ fn keep_up(notes: Receiver<Note>, seen: Sender<Sighting>) {
             scanned = Instant::now();
         }
         match note {
-            Ok(Note::TerminalOpened { key, at }) => keeper.claim(key, at),
+            Ok(Note::Opened { key, at, kind: Kind::Terminal }) => keeper.claim(key, at),
+            Ok(Note::Opened { .. }) => {}
             Ok(Note::Flashed(flash)) => {
                 keeper.settle(flash.key);
                 if let Some(sighting) = keeper.explain(&flash) {
@@ -106,10 +108,12 @@ impl Keeper {
     }
 
     fn explain(&self, flash: &Flash) -> Option<Sighting> {
-        let (proc, sure) = self.culprit(flash)?;
+        let Some((proc, sure)) = self.culprit(flash) else {
+            return Some(Sighting { chain: vec![], at: flash.at, lasted: flash.lasted, sure: false });
+        };
         if flash.kind == Kind::Window {
             let opened_something = || self.procs.living_children(proc).into_iter().any(has_a_window);
-            if proc.is("explorer.exe") || opened_something() {
+            if NOT_A_MYSTERY.iter().any(|n| proc.is(n)) || opened_something() {
                 return None;
             }
         }

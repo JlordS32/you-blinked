@@ -95,7 +95,7 @@ unsafe fn search(proc: &Proc) -> Result<Option<Task>> {
         path: task.Path()?.to_string(),
         about: if about.starts_with("$(") { String::new() } else { about },
         next: task.NextRunTime().ok().and_then(clock::from_ole).filter(|&t| t > clock::now()),
-        sure: fit.same_arguments,
+        sure: fit.same_arguments && fit.gap <= NEAR,
         on: task.Enabled().map_or(true, |e| e.as_bool()),
     }))
 }

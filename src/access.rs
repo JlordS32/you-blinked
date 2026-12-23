@@ -163,6 +163,7 @@ mod tests {
             why: "Acme started it.".into(),
             sure: true,
             path: "x".into(),
+            key: "x".into(),
             ..Default::default()
         };
         let reports = [report];
