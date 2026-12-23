@@ -16,6 +16,7 @@ The code has no comments. This page holds the reasons.
 | `src/why.rs` | Works out who is to blame from a chain of processes |
 | `src/tasks.rs` | Finds the scheduled task that started a program |
 | `src/report.rs` | Turns all of it into plain words |
+| `src/system.rs` | Clipboard, opening folders and starting with Windows |
 | `src/clock.rs` | Times and dates |
 
 ## Noticing a flash
@@ -25,7 +26,8 @@ Windows sends an event each time any window appears, hides or closes (`SetWinEve
 - It was gone within 5 seconds.
 - It is a console, or a normal window with a title bar and a real size. Menus, tooltips and invisible helper windows are ignored.
 - It does not belong to a visible parent window, so ordinary dialogs are ignored.
-- For anything but a console, its program has no other window left on screen. A splash screen is not a mystery.
+- For anything but a console, its program has no other window left on screen. A splash screen is not a mystery. The app waits one second before checking this, because the main window often opens just after the splash closes.
+- It is not a File Explorer window, because those only open when you ask.
 
 A timer checks every 50 ms as well, because a program that is killed does not always send the closing event.
 
@@ -48,11 +50,15 @@ Process ids get reused. A process only counts as a parent if it started before i
 
 Windows reports the real program as the owner of a classic console window. If it reports `conhost.exe`, the answer is its parent.
 
-If the window is already gone when the event arrives, the answer is the parent of the newest `conhost.exe` from the last half second, and the app says "That was most likely".
-
 ### Windows Terminal
 
-When Windows Terminal is the default, the flashing window belongs to Terminal, which knows nothing useful. But Windows first starts a hidden `conhost.exe` under the real program and then hands the window over. So the answer is the parent of the newest `conhost.exe` started in the 6 seconds before the window appeared. If several programs fit, the app says "That was most likely".
+When Windows Terminal is the default, the flashing window belongs to Terminal, which knows nothing useful. But Windows leaves a trail each time:
+
+1. The real program starts, and Windows starts a `conhost.exe` under it.
+2. That conhost hands the window over to a new `OpenConsole.exe`.
+3. Terminal opens the window.
+
+So the app finds the `OpenConsole.exe` first, then the `conhost.exe` that started just before it, and the answer is that conhost's parent. Programs that run hidden consoles, such as an editor calling git, have a conhost but never an `OpenConsole.exe`, so they are not blamed. If two programs fit, the one that has closed wins. If there is still more than one, the app says "That was most likely". An `OpenConsole.exe` started by Terminal itself means you opened a Terminal window yourself.
 
 ## Knowing why
 
@@ -71,8 +77,10 @@ If the program was running a script, the script's name is the headline, because 
 
 ### Which task
 
-The app reads every scheduled task it is allowed to see and looks for one that runs the same program. Then either the arguments must match, or the task must have run within 15 seconds of that moment. A match in time wins over a match in arguments. This runs on its own thread, because reading all tasks can take seconds.
+The app reads every scheduled task it is allowed to see and looks for one that runs the same program. Then either the arguments must match, or the task must have run within 15 seconds of that moment. A match in time wins over a match in arguments. If the arguments differ, the app says "most likely". This runs on its own thread, because reading all tasks can take seconds.
 
 ## Privacy
 
-Nothing is written to disk and nothing leaves the computer. Command lines can hold passwords, so they only live in memory.
+What the app sees is never written to disk and never leaves the computer. Command lines can hold passwords, so they only live in memory, until you press "Copy details".
+
+Two small things go in the registry, under the current user: whether to start with Windows, and whether the "Still watching" hint was shown.

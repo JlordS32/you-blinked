@@ -1,4 +1,3 @@
-
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -6,7 +5,8 @@ use std::time::{Duration, Instant};
 use windows::core::{s, w, PWSTR};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Wdk::System::Threading::{
-    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation, ProcessImageFileName, PROCESSINFOCLASS,
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation, ProcessImageFileName,
+    PROCESSINFOCLASS,
 };
 use windows::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
@@ -57,6 +57,10 @@ pub struct Proc {
 impl Proc {
     pub fn is(&self, name: &str) -> bool {
         self.name.eq_ignore_ascii_case(name)
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.died.is_some()
     }
 }
 
@@ -250,7 +254,8 @@ fn describe(handle: HANDLE) -> Option<Proc> {
         ..Default::default()
     };
     read_details(&mut proc, handle);
-    let path = if proc.path.is_empty() { text_about(handle, ProcessImageFileName) } else { proc.path.clone() };
+    let path =
+        if proc.path.is_empty() { text_about(handle, ProcessImageFileName) } else { proc.path.clone() };
     proc.name = path.rsplit('\\').next()?.to_string();
     (!proc.name.is_empty()).then_some(proc)
 }
@@ -272,7 +277,9 @@ fn read_details(proc: &mut Proc, handle: HANDLE) {
 fn image_path(handle: HANDLE) -> String {
     let mut text = vec![0u16; 2048];
     let mut len = text.len() as u32;
-    match unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(text.as_mut_ptr()), &mut len) } {
+    match unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(text.as_mut_ptr()), &mut len)
+    } {
         Ok(()) => String::from_utf16_lossy(&text[..len as usize]),
         Err(_) => String::new(),
     }
@@ -287,7 +294,8 @@ fn text_about(handle: HANDLE, what: PROCESSINFOCLASS) -> String {
     for _ in 0..2 {
         let mut needed = 0;
         let size = (buffer.len() * 8) as u32;
-        let status = unsafe { NtQueryInformationProcess(handle, what, buffer.as_mut_ptr().cast(), size, &mut needed) };
+        let status =
+            unsafe { NtQueryInformationProcess(handle, what, buffer.as_mut_ptr().cast(), size, &mut needed) };
         if status.is_ok() {
             return unicode(unsafe { &*buffer.as_ptr().cast::<UNICODE_STRING>() });
         }

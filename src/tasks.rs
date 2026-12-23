@@ -1,4 +1,3 @@
-
 use windows::core::{Interface, Result, BSTR, PCWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -9,7 +8,8 @@ use windows::Win32::System::Services::{
     SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS, SERVICE_STATUS_PROCESS,
 };
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TaskScheduler, TASK_ACTION_EXEC, TASK_ENUM_HIDDEN,
+    IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TaskScheduler, TASK_ACTION_EXEC,
+    TASK_ENUM_HIDDEN,
 };
 use windows::Win32::System::Variant::VARIANT;
 
@@ -21,6 +21,7 @@ pub struct Task {
     pub path: String,
     pub about: String,
     pub next: Option<i64>,
+    pub sure: bool,
 }
 
 const NEAR: i64 = 15 * clock::SECOND;
@@ -69,7 +70,7 @@ unsafe fn search(proc: &Proc) -> Result<Option<Task>> {
             }
         }
     }
-    let Some((_, task)) = best else { return Ok(None) };
+    let Some((fit, task)) = best else { return Ok(None) };
     let mut about = BSTR::new();
     if let Ok(info) = task.Definition().and_then(|d| d.RegistrationInfo()) {
         let _ = info.Description(&mut about);
@@ -79,6 +80,7 @@ unsafe fn search(proc: &Proc) -> Result<Option<Task>> {
         path: task.Path()?.to_string().trim_start_matches('\\').to_string(),
         about: if about.starts_with("$(") { String::new() } else { about },
         next: task.NextRunTime().ok().and_then(clock::from_ole).filter(|&t| t > clock::now()),
+        sure: fit.same_arguments,
     }))
 }
 
@@ -165,7 +167,9 @@ mod tests {
     #[test]
     fn matches_program_and_arguments() {
         let run = proc("cmd.exe", r#""C:\Windows\System32\cmd.exe"  /c "C:\a b\go.bat""#);
-        assert!(fit(r"C:\Windows\System32\cmd.exe", r#"/c "C:\a b\go.bat""#, None, &run).unwrap().same_arguments);
+        assert!(
+            fit(r"C:\Windows\System32\cmd.exe", r#"/c "C:\a b\go.bat""#, None, &run).unwrap().same_arguments
+        );
         assert!(fit("cmd", r#"/c "C:\a b\go.bat""#, None, &run).unwrap().same_arguments);
         assert_eq!(fit("cmd.exe", "/c other.bat", None, &run), None);
         assert_eq!(fit("cmd.exe", "", None, &run), None);

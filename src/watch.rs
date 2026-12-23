@@ -1,4 +1,3 @@
-
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -15,7 +14,9 @@ const FLASH: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_millis(15);
 const SCAN_EVERY: Duration = Duration::from_secs(3);
 const SCAN_EVERY_WITHOUT_NEWBORNS: Duration = Duration::from_millis(100);
-const TERMINAL_DELAY: i64 = 6 * clock::SECOND;
+const SECOND_LOOK: Duration = Duration::from_millis(1000);
+const TERMINAL_DELAY: i64 = 8 * clock::SECOND;
+const HANDOFF_DELAY: i64 = 3 * clock::SECOND;
 
 const CONSOLE: &str = "ConsoleWindowClass";
 const TERMINAL: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
@@ -28,6 +29,7 @@ pub struct Sighting {
     pub sure: bool,
 }
 
+#[derive(Clone)]
 struct Open {
     hwnd: HWND,
     class: String,
@@ -36,10 +38,17 @@ struct Open {
     since: Instant,
 }
 
+struct Gone {
+    open: Open,
+    lasted: Duration,
+    since: Instant,
+}
+
 pub struct Watcher {
     procs: Arc<Mutex<Procs>>,
     hook: HWINEVENTHOOK,
     open: Vec<Open>,
+    gone: Vec<Gone>,
     seen: Vec<Sighting>,
 }
 
@@ -53,8 +62,10 @@ pub fn start() {
     let background = Arc::downgrade(&procs);
     std::thread::spawn(move || keep_up(background));
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-    let hook = unsafe { SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(on_event), 0, 0, flags) };
-    WATCHER.set(Some(Watcher { procs, hook, open: vec![], seen: vec![] }));
+    let hook = unsafe {
+        SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(on_event), 0, 0, flags)
+    };
+    WATCHER.set(Some(Watcher { procs, hook, open: vec![], gone: vec![], seen: vec![] }));
 }
 
 fn keep_up(procs: Weak<Mutex<Procs>>) {
@@ -92,6 +103,7 @@ pub fn check() -> Vec<Sighting> {
             w.vanished(hwnd);
         }
         w.open.retain(|o| o.since.elapsed() < FLASH);
+        w.look_again();
         std::mem::take(&mut w.seen)
     })
 }
@@ -125,10 +137,6 @@ impl Watcher {
             return;
         }
         let (at, since) = (clock::now(), Instant::now());
-        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-            self.already_gone(at);
-            return;
-        }
         let class = class_of(hwnd);
         if !worth_watching(hwnd, &class) {
             return;
@@ -139,49 +147,73 @@ impl Watcher {
         self.open.push(Open { hwnd, class, pid, at, since });
     }
 
-    fn already_gone(&mut self, at: i64) {
-        let procs = self.procs.lock().unwrap();
-        let hosts = procs.started_between("conhost.exe", at - clock::SECOND / 2, at);
-        let Some(host) = hosts.into_iter().find(|h| !h.command.contains("--headless")) else { return };
-        let Some(client) = procs.at(host.parent, host.created) else { return };
-        let chain = procs.chain(client);
-        self.seen.push(Sighting { chain, at, lasted: Duration::ZERO, sure: false });
-    }
-
     fn vanished(&mut self, hwnd: HWND) {
         let Some(i) = self.open.iter().position(|o| o.hwnd == hwnd) else { return };
         let open = self.open.swap_remove(i);
         let lasted = open.since.elapsed();
-        let console = open.class == CONSOLE || open.class == TERMINAL;
-        if lasted >= FLASH || (!console && has_another_window(open.pid)) {
-            return;
+        if lasted < FLASH {
+            self.gone.push(Gone { open, lasted, since: Instant::now() });
         }
-        let procs = self.procs.lock().unwrap();
-        let Some((mut proc, sure)) = culprit(&procs, &open) else { return };
-        if proc.is("conhost.exe") {
-            proc = procs.at(proc.parent, proc.created).unwrap_or(proc);
+    }
+
+    fn look_again(&mut self) {
+        let is_due = |g: &Gone| g.open.is_console() || g.since.elapsed() >= SECOND_LOOK;
+        let (due, wait) = std::mem::take(&mut self.gone).into_iter().partition(is_due);
+        self.gone = wait;
+        for Gone { open, lasted, .. } in due {
+            let still_there = if open.is_console() {
+                unsafe { IsWindowVisible(open.hwnd) }.as_bool()
+            } else {
+                has_a_window(open.pid)
+            };
+            if still_there {
+                continue;
+            }
+            let mut procs = self.procs.lock().unwrap();
+            procs.scan();
+            let Some((proc, sure)) = culprit(&procs, &open.class, open.pid, open.at) else { continue };
+            if !open.is_console() && proc.is("explorer.exe") {
+                continue;
+            }
+            let chain = procs.chain(proc);
+            self.seen.push(Sighting { chain, at: open.at, lasted, sure });
         }
-        let chain = procs.chain(proc);
-        self.seen.push(Sighting { chain, at: open.at, lasted, sure });
     }
 }
 
-fn culprit<'a>(procs: &'a Procs, open: &Open) -> Option<(&'a Proc, bool)> {
-    if open.class == TERMINAL {
-        let hosts = procs.started_between("conhost.exe", open.at - TERMINAL_DELAY, open.at + clock::SECOND);
-        let mut clients: Vec<&Proc> = hosts
-            .into_iter()
-            .filter(|h| !h.command.contains("--headless"))
-            .filter_map(|h| procs.at(h.parent, h.created))
-            .filter(|p| !p.is("WindowsTerminal.exe") && !p.is("OpenConsole.exe"))
-            .collect();
-        clients.dedup_by_key(|p| p.pid);
-        if let Some(first) = clients.first() {
-            return Some((first, clients.len() == 1));
+impl Open {
+    fn is_console(&self) -> bool {
+        self.class == CONSOLE || self.class == TERMINAL
+    }
+}
+
+fn culprit<'a>(procs: &'a Procs, class: &str, pid: u32, at: i64) -> Option<(&'a Proc, bool)> {
+    if class == TERMINAL {
+        if let Some(found) = handed_to_terminal(procs, at) {
+            return Some(found);
         }
     }
-    let now = clock::now();
-    procs.at(open.pid, now).map(|p| (p, true))
+    let owner = procs.at(pid, at)?;
+    if owner.is("conhost.exe") {
+        return Some((procs.at(owner.parent, owner.created).unwrap_or(owner), true));
+    }
+    Some((owner, true))
+}
+
+fn handed_to_terminal(procs: &Procs, at: i64) -> Option<(&Proc, bool)> {
+    let is_handoff = |p: &&Proc| !procs.at(p.parent, p.created).is_some_and(|q| q.is("WindowsTerminal.exe"));
+    let receiver =
+        procs.started_between("OpenConsole.exe", at - TERMINAL_DELAY, at).into_iter().find(is_handoff)?;
+    let mut clients: Vec<&Proc> = procs
+        .started_between("conhost.exe", receiver.created - HANDOFF_DELAY, receiver.created)
+        .into_iter()
+        .filter(|h| !h.command.contains("--headless"))
+        .filter_map(|h| procs.at(h.parent, h.created))
+        .collect();
+    if clients.iter().any(|p| p.is_dead()) {
+        clients.retain(|p| p.is_dead());
+    }
+    clients.first().map(|first| (*first, clients.len() == 1))
 }
 
 fn worth_watching(hwnd: HWND, class: &str) -> bool {
@@ -222,16 +254,20 @@ fn class_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&text[..len])
 }
 
-fn has_another_window(pid: u32) -> bool {
+fn has_a_window(pid: u32) -> bool {
     struct Search {
         pid: u32,
         found: bool,
     }
-    unsafe extern "system" fn each(hwnd: HWND, search: windows::Win32::Foundation::LPARAM) -> windows::core::BOOL {
+    unsafe extern "system" fn each(
+        hwnd: HWND,
+        search: windows::Win32::Foundation::LPARAM,
+    ) -> windows::core::BOOL {
         let search = &mut *(search.0 as *mut Search);
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        search.found |= pid == search.pid && IsWindowVisible(hwnd).as_bool() && is_normal(hwnd) && !cloaked(hwnd);
+        search.found |=
+            pid == search.pid && IsWindowVisible(hwnd).as_bool() && is_normal(hwnd) && !cloaked(hwnd);
         (!search.found).into()
     }
     let mut search = Search { pid, found: false };
@@ -265,6 +301,90 @@ mod tests {
         std::env::var("WINEPREFIX").is_ok()
     }
 
+    fn born(procs: &mut Procs, pid: u32, parent: u32, name: &str, tenths: i64) {
+        let created = tenths * clock::SECOND / 10;
+        procs.add_newborn(Proc { pid, parent, created, name: name.into(), ..Default::default() });
+    }
+
+    fn blamed(procs: &Procs, tenths: i64) -> (String, bool) {
+        let (proc, sure) = culprit(procs, TERMINAL, 5, tenths * clock::SECOND / 10).unwrap();
+        (proc.name.clone(), sure)
+    }
+
+    fn terminal_with_a_flash() -> Procs {
+        let mut procs = Procs::default();
+        born(&mut procs, 1, 0, "svchost.exe", 0);
+        born(&mut procs, 10, 1, "backup.exe", 100);
+        born(&mut procs, 11, 10, "conhost.exe", 100);
+        born(&mut procs, 12, 1, "OpenConsole.exe", 102);
+        born(&mut procs, 5, 1, "WindowsTerminal.exe", 103);
+        procs
+    }
+
+    #[test]
+    fn hidden_consoles_are_not_blamed_for_terminal_windows() {
+        let mut procs = terminal_with_a_flash();
+        assert_eq!(blamed(&procs, 107), ("backup.exe".into(), true));
+        born(&mut procs, 20, 1, "git.exe", 104);
+        born(&mut procs, 21, 20, "conhost.exe", 104);
+        assert_eq!(blamed(&procs, 107), ("backup.exe".into(), true));
+    }
+
+    #[test]
+    fn a_close_call_is_not_called_sure() {
+        let mut procs = terminal_with_a_flash();
+        born(&mut procs, 20, 1, "git.exe", 101);
+        born(&mut procs, 21, 20, "conhost.exe", 101);
+        assert!(!blamed(&procs, 107).1);
+    }
+
+    #[test]
+    fn a_terminal_you_opened_is_just_terminal() {
+        let mut procs = Procs::default();
+        born(&mut procs, 20, 1, "git.exe", 80);
+        born(&mut procs, 21, 20, "conhost.exe", 80);
+        born(&mut procs, 5, 1, "WindowsTerminal.exe", 100);
+        born(&mut procs, 6, 5, "OpenConsole.exe", 101);
+        assert_eq!(blamed(&procs, 105).0, "WindowsTerminal.exe");
+    }
+
+    #[test]
+    fn a_splash_screen_is_not_a_flash() {
+        start();
+        watch_for(Duration::from_millis(200));
+        let window = |title| unsafe {
+            CreateWindowExW(
+                Default::default(),
+                windows::core::w!("Static"),
+                title,
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                300,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let us = std::process::id();
+        let open =
+            |hwnd| Open { hwnd, class: "Static".into(), pid: us, at: clock::now(), since: Instant::now() };
+        let splash = window(windows::core::w!("Splash"));
+        WATCHER.with_borrow_mut(|w| w.as_mut().unwrap().open.push(open(splash)));
+        watch_for(Duration::from_millis(200));
+        unsafe { DestroyWindow(splash) }.unwrap();
+        watch_for(Duration::from_millis(100));
+        let main = window(windows::core::w!("Main"));
+        assert!(watch_for(Duration::from_millis(1200)).iter().all(|s| s.chain[0].pid != us));
+        WATCHER.with_borrow_mut(|w| w.as_mut().unwrap().open.push(open(main)));
+        unsafe { DestroyWindow(main) }.unwrap();
+        assert!(watch_for(Duration::from_millis(1200)).iter().any(|s| s.chain[0].pid == us));
+        stop();
+    }
+
     #[test]
     fn catches_a_real_console_that_flashes() {
         start();
@@ -292,7 +412,8 @@ mod tests {
             return;
         }
         let mut newborns = Newborns::new().expect("NtGetNextProcess is missing");
-        let mut child = Command::new("cmd.exe").args(["/c", "rem newborn"]).creation_flags(NEW_CONSOLE).spawn().unwrap();
+        let mut child =
+            Command::new("cmd.exe").args(["/c", "rem newborn"]).creation_flags(NEW_CONSOLE).spawn().unwrap();
         let mut found = vec![];
         while child.try_wait().unwrap().is_none() {
             found.extend(newborns.collect());

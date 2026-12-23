@@ -1,4 +1,5 @@
 $ErrorActionPreference = "Stop"
+if (-not $env:CI) { throw "This changes terminal settings and adds a scheduled task, so it only runs on a build machine." }
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
@@ -9,6 +10,7 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 "@
 [void][Win]::SetProcessDPIAware()
@@ -38,8 +40,10 @@ New-Item -ItemType Directory -Force $demo | Out-Null
 Set-Content "$demo\check-for-updates.bat" "@ping -n 2 127.0.0.1 >nul"
 Set-Content "$demo\sync.ps1" "Start-Sleep -Milliseconds 700"
 
-$app = Start-Process target\release\youblinked.exe -PassThru
+runas /trustlevel:0x20000 (Resolve-Path target\release\youblinked.exe).Path
 Start-Sleep 3
+$app = Get-Process youblinked
+$noise = Start-Process powershell.exe "-Command while (1) { cmd /c rem background noise; Start-Sleep -Milliseconds 300 }" -WindowStyle Hidden -PassThru
 Save-Window "waiting"
 
 $classic = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"
@@ -64,8 +68,16 @@ Start-Sleep 8
 Get-Process WindowsTerminal, OpenConsole, conhost -ErrorAction SilentlyContinue | Out-Host
 Save-Window "terminal"
 
+$copyButton = (425 -shl 16) -bor 60
+$window = [Win]::FindWindow("YouBlinkedWindow", [IntPtr]::Zero)
+[void][Win]::SendMessage($window, 0x201, [IntPtr]::Zero, [IntPtr]$copyButton)
+Save-Window "copied"
+"--- copied text"
+Get-Clipboard -Raw
+"---"
+
 $cpu = (Get-Process -Id $app.Id).TotalProcessorTime.TotalSeconds
 $started = (Get-Process -Id $app.Id).StartTime
 "CPU: {0:n2} s over {1:n0} s, memory {2:n1} MB" -f $cpu, ((Get-Date) - $started).TotalSeconds, ((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
 Unregister-ScheduledTask "Acme Update Check" -TaskPath "\Acme\" -Confirm:$false
-Stop-Process -Id $app.Id
+Stop-Process -Id $app.Id, $noise.Id

@@ -4,6 +4,7 @@ mod clock;
 mod eye;
 mod procs;
 mod report;
+mod system;
 mod tasks;
 mod tray;
 mod view;

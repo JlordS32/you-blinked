@@ -30,16 +30,15 @@ fn pixels(size: i32, openness: f32, background: u32) -> Vec<u32> {
         for x in 0..size {
             let mut sum = [0u32; 3];
             for s in 0..SAMPLES * SAMPLES {
-                let at = |p: i32, s: i32| {
-                    (p as f32 + (s as f32 + 0.5) / SAMPLES as f32) / size as f32 * 2.0 - 1.0
-                };
+                let at =
+                    |p: i32, s: i32| (p as f32 + (s as f32 + 0.5) / SAMPLES as f32) / size as f32 * 2.0 - 1.0;
                 let color = colour_at(at(x, s % SAMPLES), at(y, s / SAMPLES), openness).unwrap_or(background);
                 for (i, part) in sum.iter_mut().enumerate() {
                     *part += (color >> (i * 8)) & 0xFF;
                 }
             }
             let n = (SAMPLES * SAMPLES) as u32;
-            out.push(sum[0] / n | (sum[1] / n) << 8 | (sum[2] / n) << 16);
+            out.push((sum[0] / n) | ((sum[1] / n) << 8) | ((sum[2] / n) << 16));
         }
     }
     out
