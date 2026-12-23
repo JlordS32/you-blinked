@@ -1,12 +1,14 @@
 [package]
 name = "youblinked"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 description = "A window flashed and vanished. This tells you what it was and why."
 build = "build.rs"
 
 [dependencies]
+accesskit = "0.25.2"
+accesskit_windows = "0.35.3"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

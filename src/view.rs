@@ -42,9 +42,16 @@ pub struct View<'a> {
     pub pose: Pose,
     pub copied: bool,
     pub unseen: usize,
+    pub focus: Option<Spot>,
     pub scale: f32,
     pub width: i32,
     pub height: i32,
+}
+
+impl View<'_> {
+    pub fn current(&self) -> Option<&Report> {
+        self.selected.and_then(|id| self.reports.iter().find(|r| r.id == id)).or(self.reports.last())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,7 +64,7 @@ pub enum Spot {
     Ignore,
 }
 
-const BUTTONS: [Spot; 4] = [Spot::Copy, Spot::ShowFile, Spot::SwitchTask, Spot::Ignore];
+pub const BUTTONS: [Spot; 4] = [Spot::Copy, Spot::ShowFile, Spot::SwitchTask, Spot::Ignore];
 
 struct Pen {
     dc: HDC,
@@ -191,7 +198,19 @@ pub fn rows(height: i32) -> usize {
     ((height - LIST) / ROW).max(1) as usize
 }
 
-fn button_area(place: usize) -> (i32, i32, i32, i32) {
+pub fn card_area(width: i32) -> (i32, i32, i32, i32) {
+    (EDGE, CARD_TOP, width - 2 * EDGE, CARD_BOTTOM - CARD_TOP)
+}
+
+pub fn newest_area(width: i32) -> (i32, i32, i32, i32) {
+    (width - EDGE - 140, PANEL + 6, 140, 27)
+}
+
+pub fn row_area(place: usize, width: i32) -> (i32, i32, i32, i32) {
+    (0, LIST + place as i32 * ROW, width, ROW)
+}
+
+pub fn button_area(place: usize) -> (i32, i32, i32, i32) {
     (EDGE + place as i32 * (BUTTON_WIDTH + BUTTON_GAP), BUTTON_TOP, BUTTON_WIDTH, BUTTON_HEIGHT)
 }
 
@@ -235,8 +254,7 @@ pub fn paint(dc: HDC, view: &View) {
     let pen = Pen { dc, scale: view.scale };
     pen.fill(0, 0, view.width + 1, PANEL, YELLOW);
     pen.fill(0, PANEL, view.width + 1, view.height - PANEL + 1, INK);
-    let shown = view.selected.and_then(|id| view.reports.iter().find(|r| r.id == id));
-    match shown.or(view.reports.last()) {
+    match view.current() {
         Some(report) => answer(&pen, view, report),
         None => waiting(&pen, view),
     }
@@ -266,16 +284,20 @@ fn card(pen: &Pen, view: &View, title: &str) {
     pen.write("\u{00D7}", (right - 25, CARD_TOP + 3, 18), 1, bold(16, INK), DT_CENTER);
 }
 
+pub const WAITING: [&str; 3] = [
+    "What just flashed?",
+    "Leave me running. When a window pops up and vanishes, I'll tell you what it was and why.",
+    "Close this window and I'll keep watching from the tray, next to the clock.",
+];
+
 fn waiting(pen: &Pen, view: &View) {
     header(pen, view, eye::SLEEPY, "All quiet.", "z z z");
     card(pen, view, "Keeping an eye out");
     let wide = view.width - 2 * INSET;
-    let y = pen.write("What just flashed?", (INSET, 150, wide), 2, bold(32, INK), DT_CENTER);
-    let words = "Leave me running. When a window pops up and vanishes, I'll tell you what it was and why.";
-    let y = pen.write(words, (INSET + 8, y + 18, wide - 16), 4, text(18, INK), DT_CENTER);
+    let y = pen.write(WAITING[0], (INSET, 150, wide), 2, bold(32, INK), DT_CENTER);
+    let y = pen.write(WAITING[1], (INSET + 8, y + 18, wide - 16), 4, text(18, INK), DT_CENTER);
     pen.fill(view.width / 2 - 24, y + 22, 48, 4, YELLOW);
-    let words = "Close this window and I'll keep watching from the tray, next to the clock.";
-    pen.write(words, (INSET + 8, y + 46, wide - 16), 4, text(15, MUTED), DT_CENTER);
+    pen.write(WAITING[2], (INSET + 8, y + 46, wide - 16), 4, text(15, MUTED), DT_CENTER);
 }
 
 fn answer(pen: &Pen, view: &View, report: &Report) {
@@ -299,6 +321,10 @@ fn answer(pen: &Pen, view: &View, report: &Report) {
         put(&notes, y + 4, 2, text(13, tone));
     }
     for (place, spot) in buttons(report).into_iter().enumerate() {
+        if view.focus == Some(spot) {
+            let (x, y, wide, high) = button_area(place);
+            pen.fill(x - 3, y - 3, wide + 6, high + 6, RUST);
+        }
         button(pen, place, spot, label(spot, report, view.copied));
     }
 }
@@ -342,10 +368,10 @@ fn list(pen: &Pen, view: &View) {
     if view.unseen == 0 {
         pen.write(&view.reports.len().to_string(), (EDGE, head, wide), 1, text(15, DUST), DT_RIGHT);
     } else {
-        let left = view.width - EDGE - 140;
-        pen.fill(left, PANEL + 6, 140, 27, YELLOW);
+        let (left, top, wide, high) = newest_area(view.width);
+        pen.fill(left, top, wide, high, YELLOW);
         let words = format!("{} new, show me", view.unseen);
-        pen.write(&words, (left, head, 140), 1, bold(14, INK), DT_CENTER);
+        pen.write(&words, (left, head, wide), 1, bold(14, INK), DT_CENTER);
     }
     let current = view.selected.or(view.reports.last().map(|r| r.id));
     let name_width = (wide - 70) * 50 / 100;

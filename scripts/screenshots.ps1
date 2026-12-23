@@ -10,6 +10,7 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out Rect r, int size);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 "@
@@ -27,7 +28,10 @@ function Save-Window($name) {
     $dc = $graphics.GetHdc()
     [void][Win]::PrintWindow((Get-AppWindow), $dc, 2)
     $graphics.ReleaseHdc($dc)
-    $bitmap.Save((Join-Path (Resolve-Path shots) "$name.png"))
+    $seen = New-Object Win+Rect
+    [void][Win]::DwmGetWindowAttribute((Get-AppWindow), 9, [ref]$seen, 16)
+    $visible = New-Object System.Drawing.Rectangle ($seen.Left - $r.Left), ($seen.Top - $r.Top), ($seen.Right - $seen.Left), ($seen.Bottom - $seen.Top)
+    $bitmap.Clone($visible, $bitmap.PixelFormat).Save((Join-Path (Resolve-Path shots) "$name.png"))
 }
 
 function Press-Key($key) { [void][Win]::SendMessage((Get-AppWindow), 0x100, [IntPtr]$key, [IntPtr]::Zero) }
@@ -96,6 +100,16 @@ Register-ScheduledTask "Acme Update Check" -TaskPath "\Acme\" -Action $action -T
 Start-ScheduledTask "\Acme\Acme Update Check"
 Start-Sleep 7
 Test-Answer "task" "That was check-for-updates.bat", "Acme Update Check", "Script: $demo\check-for-updates.bat"
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::FromHandle((Get-AppWindow))
+$parts = $root.FindAll("Descendants", [System.Windows.Automation.Condition]::TrueCondition)
+"--- what a screen reader sees"
+$heard = $parts | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" }
+$heard
+foreach ($part in "Turn task off", "Copy details", "That was check-for-updates.bat") {
+    if (-not "$heard".Contains($part)) { $failed += "a screen reader cannot find: $part" }
+}
 
 $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("Start-Sleep 1; Write-Host 'Hello from Acme'"))
 Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -EncodedCommand $code"

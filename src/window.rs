@@ -10,10 +10,12 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use accesskit::TreeUpdate;
+
 use crate::explain::{self, Mailbox, News};
 use crate::report::Report;
 use crate::view::Spot;
-use crate::{eye, keeper, settings, system, tray, view, watch};
+use crate::{access, eye, keeper, settings, system, tray, view, watch};
 
 const CLASS: PCWSTR = w!("YouBlinkedWindow");
 const TITLE: PCWSTR = w!("You Blinked");
@@ -37,6 +39,7 @@ struct App {
     ignored: Vec<String>,
     blink: Option<Instant>,
     copied: bool,
+    focus: Option<Spot>,
     mailbox: Mailbox,
     news: Receiver<News>,
 }
@@ -94,9 +97,11 @@ pub fn run() -> Result<()> {
             ignored: settings::ignored(),
             blink: None,
             copied: false,
+            focus: None,
             mailbox: mailbox.clone(),
             news,
         }));
+        access::start(window, accessible_tree);
         fit_to_screen(window);
         tray::show(window, icon, "You Blinked is watching");
         watch::start(keeper::start(explain::start(mailbox)));
@@ -108,6 +113,7 @@ pub fn run() -> Result<()> {
             DispatchMessageW(&msg);
         }
         watch::stop();
+        access::stop();
     }
     Ok(())
 }
@@ -223,6 +229,13 @@ fn refresh(window: HWND) {
     let title = HSTRING::from(title.unwrap_or_else(|| "You Blinked".into()));
     let _ = unsafe { SetWindowTextW(window, &title) };
     redraw(window);
+    access::update(accessible_tree);
+}
+
+fn accessible_tree() -> Option<TreeUpdate> {
+    let window = HWND(with_app(|app| app.mailbox.window)? as _);
+    let page = page(window);
+    with_app(|app| access::tree(&app.view(&page)))
 }
 
 fn tell(window: HWND, words: &str) {
@@ -251,7 +264,7 @@ impl App {
     }
 
     fn show_newest(&mut self) {
-        (self.selected, self.scroll, self.unseen, self.copied) = (None, 0, 0, false);
+        (self.selected, self.scroll, self.unseen, self.copied, self.focus) = (None, 0, 0, false, None);
     }
 
     fn task_switched(&mut self, id: u64, on: bool, done: bool) {
@@ -276,6 +289,33 @@ impl App {
         self.blink.map_or(eye::AWAKE, |start| eye::pose(start.elapsed().as_secs_f32()))
     }
 
+    fn view(&self, page: &Page) -> view::View<'_> {
+        view::View {
+            reports: &self.reports,
+            selected: self.selected,
+            scroll: self.scroll,
+            pose: self.pose(),
+            copied: self.copied,
+            unseen: self.unseen,
+            focus: self.focus,
+            scale: page.scale,
+            width: page.width,
+            height: page.height,
+        }
+    }
+
+    fn move_focus(&mut self, back: bool) {
+        let buttons = self.current().map(view::buttons).unwrap_or_default();
+        let place = self.focus.and_then(|f| buttons.iter().position(|&b| b == f));
+        let next = match (place, back) {
+            (None, false) => Some(0),
+            (None, true) => buttons.len().checked_sub(1),
+            (Some(place), false) => Some(place + 1),
+            (Some(place), true) => place.checked_sub(1),
+        };
+        self.focus = next.and_then(|n| buttons.get(n).copied());
+    }
+
     fn current(&self) -> Option<&Report> {
         self.selected.and_then(|id| self.reports.iter().find(|r| r.id == id)).or(self.reports.last())
     }
@@ -285,7 +325,7 @@ impl App {
         if from_newest == 0 {
             self.show_newest();
         } else {
-            (self.selected, self.copied) = (Some(id), false);
+            (self.selected, self.copied, self.focus) = (Some(id), false, None);
         }
     }
 
@@ -388,7 +428,15 @@ fn press_key(window: HWND, key: u16) {
         VK_DOWN => with_app(|app| app.step(true, rows)).unwrap_or_default(),
         VK_C if control => with_app(|app| app.copy(window)).unwrap_or_default(),
         VK_HOME => act(window, Spot::Newest),
-        VK_RETURN => act(window, Spot::ShowFile),
+        VK_TAB => {
+            let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+            with_app(|app| app.move_focus(back));
+        }
+        VK_RETURN | VK_SPACE => {
+            if let Some(spot) = with_app(|app| app.focus).flatten() {
+                act(window, spot);
+            }
+        }
         VK_DELETE if with_app(|app| app.current().is_some()).unwrap_or(false) => act(window, Spot::Ignore),
         _ => return,
     }
@@ -419,18 +467,7 @@ fn paint(window: HWND) {
         let old = SelectObject(dc, canvas.into());
         let page = page(window);
         with_app(|app| {
-            let view = view::View {
-                reports: &app.reports,
-                selected: app.selected,
-                scroll: app.scroll,
-                pose: app.pose(),
-                copied: app.copied,
-                unseen: app.unseen,
-                scale: page.scale,
-                width: page.width,
-                height: page.height,
-            };
-            view::paint(dc, &view);
+            view::paint(dc, &app.view(&page));
         });
         let _ = BitBlt(screen, 0, 0, r.right, r.bottom, Some(dc), 0, 0, SRCCOPY);
         SelectObject(dc, old);
@@ -469,6 +506,17 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             });
             redraw_eye(window);
         }
+        access::PRESSED => match access::pressed(w.0) {
+            Some(access::Press::Spot(spot)) => act(window, spot),
+            Some(access::Press::Report(id)) => {
+                let place = with_app(|app| app.reports.iter().rev().position(|r| r.id == id)).flatten();
+                if let Some(place) = place {
+                    with_app(|app| app.pick(place));
+                    refresh(window);
+                }
+            }
+            None => {}
+        },
         explain::NEWS => read_news(window),
         WM_LBUTTONDOWN => {
             if let Some(spot) = spot(window, l.0 as i16 as i32, (l.0 >> 16) as i16 as i32) {

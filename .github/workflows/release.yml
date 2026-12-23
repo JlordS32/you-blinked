@@ -1,0 +1,36 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check that the tag matches Cargo.toml
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+      - run: cargo test --release --locked -- --test-threads 1
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - run: cargo build --release --locked --target aarch64-pc-windows-msvc
+      - name: Pack the downloads
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          foreach ($pair in @("x64", "x86_64"), @("arm64", "aarch64")) {
+            $folder = "you-blinked-$env:GITHUB_REF_NAME-$($pair[0])"
+            New-Item -ItemType Directory $folder | Out-Null
+            Copy-Item "target/$($pair[1])-pc-windows-msvc/release/youblinked.exe", README.md, LICENSE, THIRD-PARTY.md $folder
+            Compress-Archive $folder "out/$folder.zip"
+          }
+          Get-ChildItem out/*.zip | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Set-Content out/SHA256SUMS.txt
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="## ${GITHUB_REF_NAME#v}" 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" out/* --title "You Blinked ${GITHUB_REF_NAME#v}" --notes-file notes.md
