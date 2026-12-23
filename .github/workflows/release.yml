@@ -31,6 +31,13 @@ jobs:
       - run: cargo test --release --locked -- --test-threads 1
       - run: cargo build --release --locked --target x86_64-pc-windows-msvc
       - run: cargo build --release --locked --target aarch64-pc-windows-msvc
+      - name: Check that the app starts
+        shell: pwsh
+        run: |
+          $app = Start-Process target/x86_64-pc-windows-msvc/release/youblinked.exe -PassThru
+          Start-Sleep 3
+          if ($app.HasExited) { throw "The app closed by itself with code $($app.ExitCode)." }
+          Stop-Process -Id $app.Id
       - name: Pack the downloads
         shell: pwsh
         run: |

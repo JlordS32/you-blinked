@@ -134,6 +134,6 @@ These go in the registry under `HKEY_CURRENT_USER\Software\YouBlinked`:
 
 ## Releasing
 
-Raise the version in `Cargo.toml`, add it to `CHANGELOG.md`, and push a tag such as `v1.0.1`. `release.yml` tests, builds for x64 and ARM64, and publishes the zips with checksums.
+Raise the version in `Cargo.toml`, add it to `CHANGELOG.md`, and push a tag such as `v1.0.1`. `release.yml` tests, builds for x64 and ARM64, checks that the x64 app starts, and publishes the zips with checksums.
 
 To rehearse, run the Release workflow by hand from the Actions tab. It does everything except publish, and keeps the zips and the notes as an artifact.

@@ -57,7 +57,7 @@ The app is not signed, so Windows may show a blue "Windows protected your PC" bo
 | That was **most likely** ... | Several programs started at the same moment, so this is the best match |
 
 <p align="center">
-  <img src="assets/screens/repeat.png" alt="A flash that comes back about every 8 seconds, with every earlier one in the list" width="49%">
+  <img src="assets/screens/repeat.png" alt="That was most likely check-for-updates.bat. It comes back about every 8 seconds." width="49%">
   <img src="assets/screens/waiting.png" alt="The eye, half asleep, while nothing has flashed" width="49%">
 </p>
 
