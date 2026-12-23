@@ -30,24 +30,10 @@ You are typing. A black window pops up and is gone before you can read it. Is it
 
 You Blinked sits next to the clock and never looks away. When something flashes, it names the program or script, says what started it, and lets you do something about it.
 
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="assets/screens/task.png" alt="That was check-for-updates.bat. Task Scheduler ran it for the task Acme Update Check. It runs again at 15:00." width="400"></td>
-    <td width="50%" align="center"><img src="assets/screens/hidden-command.png" alt="That was PowerShell, started by Acme Launcher and signed by Microsoft Windows, with its hidden command decoded." width="400"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>Which task did it, and when it runs again</b></td>
-    <td align="center"><b>What a scrambled command really says</b></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="assets/screens/repeat.png" alt="A flash that comes back about every 8 seconds" width="400"></td>
-    <td align="center"><img src="assets/screens/waiting.png" alt="The eye, half asleep, while nothing has flashed" width="400"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>What keeps coming back</b></td>
-    <td align="center"><b>Quiet until something happens</b></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="assets/screens/task.png" alt="That was check-for-updates.bat, run by Command Prompt. Task Scheduler ran it for the task Acme Update Check, which runs again at 15:00." width="49%">
+  <img src="assets/screens/hidden-command.png" alt="That was PowerShell, started by Acme Launcher, with its hidden command decoded." width="49%">
+</p>
 
 ## Download
 
@@ -65,9 +51,15 @@ The app is not signed, so Windows may show a blue "Windows protected your PC" bo
 | Task Scheduler ran it for the task "Backup" | The scheduled task, what it is for and when it runs again |
 | It starts by itself when you sign in | The startup item, by name |
 | Discord started it | The app that opened it |
+| Hidden command: ... | What a scrambled PowerShell command really says |
 | Signed by Acme Software | Who made the program, checked by Windows |
 | Comes back about every 10 minutes | It has flashed three times or more, at a steady pace |
 | That was **most likely** ... | Several programs started at the same moment, so this is the best match |
+
+<p align="center">
+  <img src="assets/screens/repeat.png" alt="A flash that comes back about every 8 seconds, with every earlier one in the list" width="49%">
+  <img src="assets/screens/waiting.png" alt="The eye, half asleep, while nothing has flashed" width="49%">
+</p>
 
 Then you can **copy the details**, **show the file**, **turn the task off** (and on again), or **ignore** it from now on.
 

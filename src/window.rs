@@ -6,7 +6,6 @@ use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{LoadIconMetric, LIM_SMALL};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
@@ -65,7 +64,9 @@ pub fn run() -> Result<()> {
         let module = GetModuleHandleW(None)?;
         let icon =
             LoadIconW(Some(module.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
-        let small = LoadIconMetric(Some(module.into()), PCWSTR(1 as _), LIM_SMALL).unwrap_or(icon);
+        let side = GetSystemMetrics(SM_CXSMICON);
+        let small = LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, side, side, LR_DEFAULTCOLOR)
+            .map_or(icon, |image| HICON(image.0));
         let class = WNDCLASSW {
             lpfnWndProc: Some(on_message),
             hInstance: module.into(),

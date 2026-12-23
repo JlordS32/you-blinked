@@ -82,7 +82,8 @@ while (1) {
 
 runas /trustlevel:0x20000 (Resolve-Path target\release\youblinked.exe).Path
 Start-Sleep 3
-$app = Get-Process youblinked
+$app = Get-Process youblinked -ErrorAction SilentlyContinue
+if (-not $app) { throw "The app did not start." }
 $noise = Start-Process powershell.exe "-File $demo\noise.ps1" -WindowStyle Hidden -PassThru
 Save-Window "waiting"
 
@@ -111,10 +112,11 @@ foreach ($part in "Turn task off", "Show script", "That was check-for-updates.ba
     if (-not "$heard".Contains($part)) { $failed += "a screen reader cannot find: $part" }
 }
 
-$code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("Start-Sleep 1; Write-Host 'Hello from Acme'"))
+$hidden = 'Start-Sleep 1; Set-Content $env:TEMP\acme-report.txt $env:COMPUTERNAME'
+$code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($hidden))
 Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -EncodedCommand $code"
 Start-Sleep 6
-Test-Answer "hidden-command" "Hidden command: Start-Sleep 1; Write-Host 'Hello from Acme'"
+Test-Answer "hidden-command" 'Hidden command: Start-Sleep 1; Set-Content $env:TEMP\acme-report.txt $env:COMPUTERNAME'
 
 Set-Terminal "{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}" "{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}"
 Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -File $demo\sync-notes.ps1"

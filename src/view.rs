@@ -1,5 +1,5 @@
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 
 use crate::clock;
@@ -24,6 +24,12 @@ const BUTTON_TOP: i32 = PANEL - 46;
 const BUTTON_WIDTH: i32 = 101;
 const BUTTON_HEIGHT: i32 = 32;
 const BUTTON_GAP: i32 = 8;
+const ANSWER_TOP: i32 = CARD_TOP + BAR + 6;
+const EVIDENCE_END: i32 = CARD_BOTTOM - BORDER - 8;
+const STEP: i32 = 22;
+const INDENT: i32 = 16;
+const MOST_STEPS: usize = 4;
+const ARROW: &str = "  >  ";
 
 const YELLOW: u32 = 0xFFD21F;
 const AMBER: u32 = 0xD99400;
@@ -32,7 +38,6 @@ const SOOT: u32 = 0x30271C;
 const PAPER: u32 = 0xFFF8E4;
 const MUTED: u32 = 0x625742;
 const DUST: u32 = 0xB9AD95;
-const EMBER: u32 = 0xF2542D;
 const RUST: u32 = 0x9E2F14;
 
 pub struct View<'a> {
@@ -141,6 +146,15 @@ impl Pen {
         self.with_font(style, |line| (line as f32 / self.scale).ceil() as i32)
     }
 
+    fn wide(&self, words: &str, style: Text) -> i32 {
+        let words: Vec<u16> = words.encode_utf16().collect();
+        self.with_font(style, |_| {
+            let mut size = SIZE::default();
+            let _ = unsafe { GetTextExtentPoint32W(self.dc, &words, &mut size) };
+            (size.cx as f32 / self.scale).ceil() as i32
+        })
+    }
+
     fn lines_that_fit(&self, room: i32, most: i32, style: Text) -> i32 {
         (room / self.line(style).max(1)).clamp(0, most)
     }
@@ -154,7 +168,7 @@ impl Pen {
         extra: DRAW_TEXT_FORMAT,
         shows: bool,
     ) -> i32 {
-        if lines < 1 {
+        if lines < 1 || words.is_empty() {
             return 0;
         }
         let mut words: Vec<u16> = words.encode_utf16().collect();
@@ -276,13 +290,12 @@ fn card(pen: &Pen, view: &View, title: &str) {
     pen.fill(EDGE + 5, CARD_TOP + 5, wide, high, AMBER);
     pen.fill(EDGE, CARD_TOP, wide, high, INK);
     pen.fill(EDGE + BORDER, CARD_TOP + BAR, wide - 2 * BORDER, high - BAR - BORDER, PAPER);
-    let right = EDGE + wide;
-    pen.write(title, (INSET, CARD_TOP + 5, wide - 100), 1, text(13, PAPER), DT_LEFT);
-    pen.fill(right - 58, CARD_TOP + 17, 10, 2, DUST);
-    pen.fill(right - 41, CARD_TOP + 9, 10, 10, DUST);
-    pen.fill(right - 39, CARD_TOP + 11, 6, 6, INK);
-    pen.fill(right - 25, CARD_TOP + 6, 18, 16, EMBER);
-    pen.write("\u{00D7}", (right - 25, CARD_TOP + 3, 18), 1, bold(16, INK), DT_CENTER);
+    let style = text(13, PAPER);
+    pen.write(title, (INSET, CARD_TOP + 5, wide - 40), 1, style, DT_LEFT);
+    let left = INSET + pen.wide(title, style) + 12;
+    for y in [CARD_TOP + 9, CARD_TOP + 14, CARD_TOP + 19] {
+        pen.fill(left, y, (EDGE + wide - 12 - left).max(0), 2, MUTED);
+    }
 }
 
 pub const WAITING: [&str; 3] = [
@@ -301,55 +314,137 @@ fn waiting(pen: &Pen, view: &View) {
     pen.write(WAITING[2], (INSET + 8, y + 46, wide - 16), 4, text(15, MUTED), DT_CENTER);
 }
 
+struct Part {
+    words: String,
+    lines: i32,
+    style: Text,
+    gap: i32,
+}
+
+fn parts(report: &Report, large: bool) -> Vec<Part> {
+    let pick = |big: i32, small: i32| if large { big } else { small };
+    let part = |words: String, lines, style, gap| Part { words, lines, style, gap };
+    let name = bold(pick(36, 30), INK);
+    let mut parts = vec![
+        part(report.opening().into(), 1, text(pick(18, 16), MUTED), 0),
+        part(report.name.clone(), pick(1, 2), name, 0),
+    ];
+    if let Some(runner) = &report.runner {
+        parts.push(part(format!("run by {runner}"), 1, text(pick(17, 15), MUTED), 0));
+    }
+    parts.push(part(report.why.clone(), 4, text(pick(20, 16), INK), pick(14, 8)));
+    let notes = report.notes();
+    if !notes.is_empty() {
+        let tone = if notes.starts_with("Not signed") { RUST } else { MUTED };
+        parts.push(part(notes, 2, text(pick(15, 13), tone), pick(8, 4)));
+    }
+    parts
+}
+
+fn whole_height(pen: &Pen, parts: &[Part], width: i32) -> Option<i32> {
+    parts.iter().try_fold(0, |sum, part| {
+        let high = pen.height(&part.words, width, part.lines + 1, part.style);
+        (high <= pen.line(part.style) * part.lines).then_some(sum + part.gap + high)
+    })
+}
+
+fn steps(report: &Report) -> Vec<&str> {
+    report.trail.split(ARROW).filter(|step| !step.is_empty()).collect()
+}
+
 fn answer(pen: &Pen, view: &View, report: &Report) {
     header(pen, view, view.pose, "You blinked.", "I didn't.");
     card(pen, view, &format!("On screen for {}", report.facts()));
     let wide = view.width - 2 * INSET;
-    let limit = evidence(pen, view, report) - 4;
-    let fit = |y: i32, most: i32, style: Text| pen.lines_that_fit(limit - y, most, style);
-    let put = |words: &str, y: i32, most: i32, style: Text| {
-        pen.write(words, (INSET, y, wide), fit(y, most, style), style, DT_LEFT)
+    let strip = command_strip(pen, view, report);
+    let count = steps(report).len();
+    let roomy = |stacked: bool| {
+        if stacked && !(2..=MOST_STEPS).contains(&count) {
+            return None;
+        }
+        let top = trail_top(pen, view, report, strip, stacked);
+        let high = whole_height(pen, &parts(report, true), wide)?;
+        let spare = top - 8 - ANSWER_TOP - high;
+        (spare >= 0).then(|| (stacked, top, (spare / 3).min(28)))
     };
-    let y = put(report.opening(), CARD_TOP + BAR + 6, 1, text(16, MUTED));
-    let mut y = put(&report.name, y, 2, bold(30, INK));
-    if let Some(runner) = &report.runner {
-        y = put(&format!("run by {runner}"), y, 1, text(15, MUTED));
-    }
-    y = put(&report.why, y + 8, 4, text(16, INK));
-    let notes = report.notes();
-    if !notes.is_empty() {
-        let tone = if notes.starts_with("Not signed") { RUST } else { MUTED };
-        put(&notes, y + 4, 2, text(13, tone));
+    let chosen = roomy(true).or_else(|| roomy(false));
+    let (stacked, top, down) =
+        chosen.unwrap_or_else(|| (false, trail_top(pen, view, report, strip, false), 0));
+    trail(pen, view, report, top, stacked);
+    let mut y = ANSWER_TOP + down;
+    for part in parts(report, chosen.is_some()) {
+        let lines = pen.lines_that_fit(top - 4 - y - part.gap, part.lines, part.style);
+        if lines > 0 {
+            y = pen.write(&part.words, (INSET, y + part.gap, wide), lines, part.style, DT_LEFT);
+        }
     }
     for (place, spot) in buttons(report).into_iter().enumerate() {
-        if view.focus == Some(spot) {
-            let (x, y, wide, high) = button_area(place);
-            pen.fill(x - 3, y - 3, wide + 6, high + 6, RUST);
-        }
-        button(pen, place, spot, label(spot, report, view.copied));
+        let focused = view.focus == Some(spot);
+        button(pen, place, spot, label(spot, report, view.copied), focused);
     }
 }
 
-fn evidence(pen: &Pen, view: &View, report: &Report) -> i32 {
+fn command_strip(pen: &Pen, view: &View, report: &Report) -> i32 {
     let wide = view.width - 2 * INSET;
-    let small = text(13, MUTED);
     let mono = Text { mono: true, ..text(13, PAPER) };
-    let trail = format!("How it started: {}", report.trail);
     let command = report.shown_command();
-    let trail_high = pen.height(&trail, wide, 2, small);
-    let command_high = pen.height(&command, wide - 16, 3, mono);
-    let strip = CARD_BOTTOM - BORDER - 8 - command_high - 12;
-    let top = strip - 6 - trail_high;
-    pen.write(&trail, (INSET, top, wide), 2, small, DT_LEFT);
-    pen.fill(INSET - 4, strip, wide + 8, command_high + 12, INK);
-    pen.write(&command, (INSET + 4, strip + 6, wide - 8), 3, mono, DT_LEFT);
+    if command.is_empty() {
+        return EVIDENCE_END;
+    }
+    let high = pen.height(&command, wide - 16, 3, mono);
+    let top = EVIDENCE_END - high - 12;
+    pen.fill(INSET - 4, top, wide + 8, high + 12, INK);
+    pen.write(&command, (INSET + 4, top + 6, wide - 8), 3, mono, DT_LEFT);
     top
 }
 
-fn button(pen: &Pen, place: usize, spot: Spot, words: &str) {
+fn inline_trail(report: &Report) -> String {
+    format!("How it started: {}", report.trail)
+}
+
+fn trail_top(pen: &Pen, view: &View, report: &Report, strip: i32, stacked: bool) -> i32 {
+    let small = text(13, MUTED);
+    let count = steps(report).len() as i32;
+    let high = match count {
+        0 => 0,
+        _ if stacked => pen.line(small) + 4 + count * STEP,
+        _ => pen.height(&inline_trail(report), view.width - 2 * INSET, 2, small),
+    };
+    strip - 6 - high
+}
+
+fn trail(pen: &Pen, view: &View, report: &Report, top: i32, stacked: bool) {
+    let wide = view.width - 2 * INSET;
+    let small = text(13, MUTED);
+    let steps = steps(report);
+    if steps.is_empty() {
+        return;
+    }
+    if !stacked {
+        pen.write(&inline_trail(report), (INSET, top, wide), 2, small, DT_LEFT);
+        return;
+    }
+    let first = pen.write("How it started", (INSET, top, wide), 1, small, DT_LEFT) + 4;
+    for (place, step) in steps.iter().enumerate() {
+        let (x, y) = (INSET + place as i32 * INDENT, first + place as i32 * STEP);
+        if place > 0 {
+            pen.fill(x - INDENT + 3, y - 4, 2, 15, AMBER);
+            pen.fill(x - INDENT + 3, y + 10, INDENT - 7, 2, AMBER);
+        }
+        pen.fill(x, y + 7, 8, 8, INK);
+        let style = if place + 1 == steps.len() { bold(15, INK) } else { text(15, MUTED) };
+        pen.write(step, (x + 14, y + 1, INSET + wide - x - 14), 1, style, DT_LEFT);
+    }
+}
+
+fn button(pen: &Pen, place: usize, spot: Spot, words: &str, focused: bool) {
     let (x, y, wide, high) = button_area(place);
     let main = spot == Spot::Copy;
-    pen.fill(x + 3, y + 3, wide, high, AMBER);
+    if focused {
+        pen.fill(x - 3, y - 3, wide + 6, high + 6, RUST);
+    } else {
+        pen.fill(x + 3, y + 3, wide, high, AMBER);
+    }
     pen.fill(x, y, wide, high, INK);
     if !main {
         pen.fill(x + 2, y + 2, wide - 4, high - 4, PAPER);

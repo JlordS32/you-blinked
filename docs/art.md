@@ -4,6 +4,12 @@
 
 **You blinked. I didn't.** The eye saw the window you missed, held it still, and hands it back. So the answer is always drawn as a little window: a dark title bar with how long it was on screen, then "That was" and the name in the biggest type on the page.
 
+## The answer card
+
+The title bar in the app has thin stripes where a window has its buttons. It must not have buttons, even drawn ones, because people try to click them. The banner and the story are pictures, so theirs stay.
+
+The card has two sizes. A short answer gets bigger type, and "How it started" rises into a list of steps, one program under the next, when there are two to four. A long answer, or a name that needs two lines, gets the smaller type and the trail on one line. The command always sits at the bottom. A button with keyboard focus swaps its shadow for a ring, so all four sides show.
+
 The eye is the only character. It is wide awake after a catch, heavy-lidded while nothing has happened, and never scary.
 
 ## Palette
@@ -11,14 +17,14 @@ The eye is the only character. It is wide awake after a catch, heavy-lidded whil
 | Name | Hex | Used for |
 | --- | --- | --- |
 | Flash yellow | `#FFD21F` | The stage behind everything |
-| Amber | `#D99400` | Hard shadows, the sleepy eyelid |
+| Amber | `#D99400` | Hard shadows, the sleepy eyelid, the lines between steps |
 | Ink | `#17130F` | Text, outlines, title bars, the list |
 | Paper | `#FFF8E4` | The answer card |
 | Eye white | `#FFFDF5` | The eye and its glints |
-| Ember | `#F2542D` | The iris and the close button, nothing else |
-| Muted | `#625742` | Quiet text on paper |
+| Ember | `#F2542D` | The iris, and the close button in pictures, nothing else |
+| Muted | `#625742` | Quiet text on paper, the title bar stripes |
 | Dust | `#B9AD95` | Quiet text on ink |
-| Rust | `#9E2F14` | "Not signed" warnings |
+| Rust | `#9E2F14` | "Not signed" warnings, the focus ring |
 | Soot | `#30271C` | The selected row |
 
 Text keeps a contrast of at least 4.5:1. Ember is too light for small text on paper.
