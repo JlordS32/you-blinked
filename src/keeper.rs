@@ -8,8 +8,9 @@ use crate::watch::{has_a_window, Flash, Kind};
 const LOOK_EVERY: Duration = Duration::from_millis(15);
 const SCAN_EVERY: Duration = Duration::from_secs(3);
 const SCAN_EVERY_WITHOUT_NEWBORNS: Duration = Duration::from_millis(100);
-const TERMINAL_DELAY: i64 = 8 * clock::SECOND;
-const HANDOFF_DELAY: i64 = 3 * clock::SECOND;
+const TERMINAL_DELAY: i64 = 15 * clock::SECOND;
+const HANDOFF_DELAY: i64 = 6 * clock::SECOND;
+const LATEST_HANDOFF: i64 = 60 * clock::SECOND;
 const SAME_MOMENT: i64 = clock::SECOND / 4;
 const CLEAR_LEAD: i64 = clock::SECOND / 20;
 const NOT_A_MYSTERY: [&str; 2] = ["explorer.exe", "ApplicationFrameHost.exe"];
@@ -87,10 +88,9 @@ fn keep_up(notes: Receiver<Note>, seen: Sender<Sighting>) {
 impl Keeper {
     fn claim(&mut self, key: u64, at: i64) {
         let is_ours = |p: &&Proc| {
-            let by_terminal = self.procs.at(p.parent, p.created).is_some_and(|q| q.is("WindowsTerminal.exe"));
             let is_taken = self.claims.iter().any(|c| (c.pid, c.created) == (p.pid, p.created));
             let is_stale = p.ended().is_some_and(|e| e < at - clock::SECOND);
-            !by_terminal && !is_taken && !is_stale
+            !self.is_by_terminal(p) && !is_taken && !is_stale
         };
         let started = self.procs.started_between("OpenConsole.exe", at - TERMINAL_DELAY, at);
         let handoffs: Vec<&Proc> = started.into_iter().filter(is_ours).collect();
@@ -129,9 +129,21 @@ impl Keeper {
         }
         let owner = self.procs.at(flash.pid, flash.at)?;
         if owner.is("conhost.exe") {
-            return Some((self.procs.at(owner.parent, owner.created).unwrap_or(owner), true));
+            return Some(self.procs.at(owner.parent, owner.created).map_or((owner, false), |p| (p, true)));
         }
-        Some((owner, true))
+        Some((owner, flash.kind != Kind::Terminal || !self.may_be_a_handoff(flash)))
+    }
+
+    fn may_be_a_handoff(&self, flash: &Flash) -> bool {
+        let started = self.procs.started_between("OpenConsole.exe", flash.at - LATEST_HANDOFF, flash.at);
+        started.into_iter().any(|p| {
+            let claim = self.claims.iter().find(|c| (c.pid, c.created) == (p.pid, p.created));
+            !self.is_by_terminal(p) && claim.is_none_or(|c| c.key == flash.key)
+        })
+    }
+
+    fn is_by_terminal(&self, proc: &Proc) -> bool {
+        self.procs.at(proc.parent, proc.created).is_some_and(|p| p.is("WindowsTerminal.exe"))
     }
 
     fn handed_over(&self, claim: &Claim) -> Option<Handoff<'_>> {
@@ -272,7 +284,19 @@ mod tests {
         k.hidden(20, "git.exe", 80, 85);
         k.born(6, 5, "OpenConsole.exe", 101, None);
         k.claim(1, tenths(105));
-        assert_eq!(k.blamed(1).0, "WindowsTerminal.exe");
+        assert_eq!(k.blamed(1), ("WindowsTerminal.exe".into(), true));
+    }
+
+    #[test]
+    fn a_very_slow_start_is_not_called_sure() {
+        let mut k = keeper();
+        k.born(10, 1, "backup.exe", 10, Some(200));
+        k.born(11, 10, "conhost.exe", 10, Some(200));
+        k.born(12, 1, "OpenConsole.exe", 100, Some(200));
+        k.claim(1, tenths(190));
+        assert_eq!(k.blamed(1), ("WindowsTerminal.exe".into(), false));
+        k.claims.clear();
+        assert!(!k.blamed(1).1);
     }
 
     #[test]

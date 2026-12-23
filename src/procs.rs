@@ -28,7 +28,13 @@ const KEEP_DEAD: Duration = Duration::from_secs(15 * 60);
 const MOST_DEAD: usize = 5000;
 const LONGEST_COMMAND: usize = 16 * 1024;
 const HELPERS: [&str; 2] = ["conhost.exe", "OpenConsole.exe"];
-const WINDOWS_PROGRAMS: [&str; 14] = [
+const WINDOWS_PROGRAMS: [&str; 20] = [
+    "mshta.exe",
+    "taskhostw.exe",
+    "lsass.exe",
+    "csrss.exe",
+    "smss.exe",
+    "spoolsv.exe",
     "services.exe",
     "explorer.exe",
     "svchost.exe",
@@ -88,6 +94,10 @@ pub struct Proc {
 }
 
 impl Proc {
+    pub fn comes_with_windows(&self) -> bool {
+        self.path.to_ascii_lowercase().starts_with(&format!("{}\\", windows_folder()))
+    }
+
     pub fn is_impostor(&self) -> bool {
         if self.path.is_empty() || !WINDOWS_PROGRAMS.iter().any(|n| self.is(n)) {
             return false;

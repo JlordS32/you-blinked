@@ -16,6 +16,7 @@ const POWERSHELL_FLAGS_WITH_VALUES: [&str; 9] = [
     "workingdirectory",
 ];
 
+const INTERPRETERS: [&str; 6] = ["python", "java", "node", "perl", "ruby", "php"];
 const FLAGS_WITH_VALUES: [&str; 8] =
     ["-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-X", "-W"];
 
@@ -30,7 +31,9 @@ pub fn is_windows_shell(proc: &Proc) -> bool {
 }
 
 pub fn takes_commands(proc: &Proc) -> bool {
-    is_windows_shell(proc) || run_by(proc, "").is_some()
+    let name = proc.name.to_ascii_lowercase();
+    let is_interpreter = INTERPRETERS.iter().any(|i| name.starts_with(i));
+    is_interpreter || is_windows_shell(proc) || run_by(proc, "").is_some()
 }
 
 pub fn of(proc: &Proc) -> Option<Script> {

@@ -78,10 +78,10 @@ When Windows Terminal is the default, the flashing window belongs to Terminal, w
 
 The keeper follows it backwards:
 
-- **Window to OpenConsole.** The moment a Terminal window opens, it claims the oldest `OpenConsole.exe` from the last 8 seconds that no other window has claimed. An `OpenConsole.exe` started by Terminal itself does not count: that is a Terminal you opened.
+- **Window to OpenConsole.** The moment a Terminal window opens, it claims the oldest `OpenConsole.exe` from the last 15 seconds that no other window has claimed. An `OpenConsole.exe` started by Terminal itself does not count: that is a Terminal you opened.
 - **OpenConsole to conhost.** Programs that run hidden consoles, such as an editor calling git, have a conhost too. But the conhost that handed over waits for its `OpenConsole.exe`, so both end at nearly the same moment. The conhost whose end is closest wins. The keeper holds a handle to these two kinds of process, because that gives the exact end time.
 
-If another conhost ended almost as close, or another `OpenConsole.exe` was waiting, the app says "That was most likely".
+If another conhost ended almost as close, or another `OpenConsole.exe` was waiting, the app says "That was most likely". It says the same when a console was handed over but the chain could not be followed, as on a very slow start.
 
 ## Knowing why
 
@@ -91,7 +91,7 @@ The app walks up from the program to its parent, and skips go-betweens such as `
 | --- | --- |
 | The Task Scheduler service | A scheduled task, looked up by name |
 | `services.exe` | A Windows service |
-| `explorer.exe` | A startup item, if one matches. Otherwise you, or a shortcut. |
+| `explorer.exe` | A startup item, if one matches and is not disabled in Task Manager. Otherwise you, or a shortcut. |
 | `wininit.exe`, `winlogon.exe` | Windows itself |
 | `WmiPrvSE.exe` | Windows' management service. Any program can ask it to start something, so the app says that the trail is not complete. |
 | `svchost.exe`, `dllhost.exe`, `RuntimeBroker.exe` | A Windows service, with the same warning |
@@ -124,7 +124,7 @@ These go in the registry under `HKEY_CURRENT_USER\Software\YouBlinked`:
 
 - whether to tell you about each flash
 - whether the "Still watching" hint was shown
-- what to ignore: the file and the program that started it. For a shell that ran a plain command, a 64-bit fingerprint of the command is added, so that ignoring one PowerShell command does not ignore them all. The command itself is never saved.
+- what to ignore: the file and the program that started it. For a shell, an interpreter or a tool that comes with Windows, a 64-bit fingerprint of the command is added, so that ignoring one command does not ignore them all. The command itself is never saved.
 
 "Start with Windows" adds one entry to the usual `Run` key.
 

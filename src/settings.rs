@@ -5,6 +5,7 @@ use windows::Win32::System::Registry::*;
 pub const QUIET: &str = "--quiet";
 
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const APPROVED: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 const RUN_NAME: PCWSTR = w!("YouBlinked");
 const OURS: PCWSTR = w!(r"Software\YouBlinked");
 const TRAY_HINT: PCWSTR = w!("TrayHintShown");
@@ -84,6 +85,7 @@ fn start_command() -> Option<String> {
 pub fn starts_with_windows() -> bool {
     let found = read(RUN, RUN_NAME, RRF_RT_REG_SZ).map(|d| String::from_utf16_lossy(&d));
     found.is_some_and(|f| start_command().as_deref() == Some(f.trim_end_matches('\0')))
+        && !is_turned_off(HKEY_CURRENT_USER, APPROVED, "YouBlinked")
 }
 
 pub fn start_with_windows(on: bool) {
@@ -91,7 +93,17 @@ pub fn start_with_windows(on: bool) {
         let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, RUN_NAME) };
     } else if let Some(command) = start_command() {
         write(RUN, RUN_NAME, REG_SZ, &wide(&command));
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, RUN_NAME) };
     }
+}
+
+pub fn is_turned_off(root: HKEY, approvals: PCWSTR, name: &str) -> bool {
+    let (mut data, mut size) = ([0u8; 64], 64u32);
+    let into = Some(data.as_mut_ptr().cast());
+    let name = HSTRING::from(name);
+    let asked =
+        unsafe { RegGetValueW(root, approvals, &name, RRF_RT_REG_BINARY, None, into, Some(&mut size)) };
+    asked == ERROR_SUCCESS && size > 0 && data[0] & 1 == 1
 }
 
 pub fn texts_in(root: HKEY, path: PCWSTR) -> Vec<(String, String)> {
@@ -144,6 +156,11 @@ mod tests {
         assert!(starts_with_windows());
         let entries = texts_in(HKEY_CURRENT_USER, RUN);
         assert!(entries.iter().any(|(n, c)| n == "YouBlinked" && c.ends_with(QUIET)));
+        let off = [3u16, 0, 0, 0, 0, 0];
+        write(APPROVED, RUN_NAME, REG_BINARY, &off);
+        assert!(!starts_with_windows());
+        start_with_windows(true);
+        assert!(starts_with_windows());
         start_with_windows(before);
         assert_eq!(starts_with_windows(), before);
     }

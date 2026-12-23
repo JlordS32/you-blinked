@@ -321,6 +321,14 @@ struct Part {
     gap: i32,
 }
 
+fn why_tone(report: &Report) -> u32 {
+    if report.short.starts_with("Not ") {
+        RUST
+    } else {
+        INK
+    }
+}
+
 fn parts(report: &Report, large: bool) -> Vec<Part> {
     let pick = |big: i32, small: i32| if large { big } else { small };
     let part = |words: String, lines, style, gap| Part { words, lines, style, gap };
@@ -332,7 +340,7 @@ fn parts(report: &Report, large: bool) -> Vec<Part> {
     if let Some(runner) = &report.runner {
         parts.push(part(format!("run by {runner}"), 1, text(pick(17, 15), MUTED), 0));
     }
-    parts.push(part(report.why.clone(), 4, text(pick(20, 16), INK), pick(14, 8)));
+    parts.push(part(report.why.clone(), 4, text(pick(20, 16), why_tone(report)), pick(14, 8)));
     let notes = report.notes();
     if !notes.is_empty() {
         let tone = if notes.starts_with("Not ") { RUST } else { MUTED };

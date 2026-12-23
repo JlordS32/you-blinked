@@ -9,7 +9,10 @@ pub fn hidden_powershell(proc: &Proc) -> Option<String> {
     }
     while let Some(word) = words.next() {
         if is_encoded_flag(word) {
-            return decode(words.next()?.trim_matches('"'));
+            return decode(words.next()?.trim_matches('"')).filter(|text| looks_like_a_command(text));
+        }
+        if ends_the_flags(word) {
+            return None;
         }
     }
     None
@@ -19,6 +22,16 @@ fn is_powershell(word: &str) -> bool {
     let word = word.trim_matches('"').to_ascii_lowercase();
     let name = word.rsplit(['\\', '/']).next().unwrap_or_default();
     ["powershell", "powershell.exe", "pwsh", "pwsh.exe"].contains(&name)
+}
+
+fn ends_the_flags(word: &str) -> bool {
+    let Some(flag) = word.strip_prefix(['-', '/']) else { return false };
+    let flag = flag.to_ascii_lowercase();
+    !flag.is_empty() && ("file".starts_with(&flag) || "command".starts_with(&flag))
+}
+
+fn looks_like_a_command(text: &str) -> bool {
+    text.chars().filter(char::is_ascii).count() * 2 >= text.chars().count()
 }
 
 fn is_encoded_flag(word: &str) -> bool {
@@ -77,5 +90,7 @@ mod tests {
         assert_eq!(read("cmd.exe", &inside).as_deref(), Some("dir \"c:\\\""));
         assert_eq!(read("powershell.exe", "powershell -ExecutionPolicy Bypass -File a.ps1"), None);
         assert_eq!(read("powershell.exe", "powershell -enc !!!"), None);
+        assert_eq!(read("powershell.exe", &format!("powershell -File b.ps1 -e {code}")), None);
+        assert_eq!(read("powershell.exe", "powershell b.ps1 -e production"), None);
     }
 }

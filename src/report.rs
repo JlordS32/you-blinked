@@ -85,7 +85,7 @@ impl Report {
         let what = script.as_ref().filter(|_| runner.is_some()).unwrap_or(&culprit.path);
         let what = if what.is_empty() { &name } else { what };
         let mut key = format!("{what}|{name}|{}", seen.chain[origin].name).to_lowercase();
-        if script.is_none() && script::takes_commands(culprit) {
+        if script.is_none() && (script::takes_commands(culprit) || culprit.comes_with_windows()) {
             key += &format!("|{:016x}", fingerprint(&tidy(&culprit.command)));
         }
         let report = Report {
@@ -247,7 +247,7 @@ fn maker(proc: &Proc) -> String {
     }
     match signature::of(&proc.path) {
         Some(Signature::By(_)) if script::is_windows_shell(proc) => {
-            "This program is part of Windows. What matters is the command below.".into()
+            format!("{} itself is part of Windows. What matters is the command below.", friendly_name(proc))
         }
         Some(Signature::By(who)) => format!("Signed by {who}."),
         Some(Signature::Missing) => "Not signed, so there is no proof of who made it.".into(),
@@ -357,6 +357,14 @@ mod tests {
         assert_ne!(key("powershell Get-Date"), key("powershell -w hidden -enc AAAA"));
         assert_eq!(key("powershell  Get-Date"), key("powershell Get-Date"));
         assert!(!key("powershell -p secret").contains("secret"));
+        let reg = |command: &str| {
+            let path = format!(r"{}\System32\reg.exe", std::env::var("SystemRoot").unwrap());
+            let proc =
+                Proc { pid: 3, name: "reg.exe".into(), path, command: command.into(), ..Default::default() };
+            let seen = Sighting { chain: vec![proc], at: 0, lasted: Duration::ZERO, sure: true };
+            Report::new(1, seen, None).0.key
+        };
+        assert_ne!(reg("reg add A"), reg("reg delete B"));
     }
 
     #[test]

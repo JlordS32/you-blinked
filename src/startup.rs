@@ -13,11 +13,24 @@ use crate::tasks::{expand, tidy, with_com};
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const RUN_32: PCWSTR = w!(r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run");
 
+const APPROVED: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+const APPROVED_32: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32");
+const APPROVED_FOLDER: PCWSTR =
+    w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder");
+
 pub fn find(proc: &Proc) -> Option<String> {
-    let entries = [(HKEY_CURRENT_USER, RUN), (HKEY_LOCAL_MACHINE, RUN), (HKEY_LOCAL_MACHINE, RUN_32)];
+    let entries = [
+        (HKEY_CURRENT_USER, RUN, APPROVED),
+        (HKEY_LOCAL_MACHINE, RUN, APPROVED),
+        (HKEY_LOCAL_MACHINE, RUN_32, APPROVED_32),
+    ];
     entries
         .into_iter()
-        .flat_map(|(root, key)| settings::texts_in(root, key))
+        .flat_map(|(root, key, approvals)| {
+            let mut entries = settings::texts_in(root, key);
+            entries.retain(|(name, _)| !settings::is_turned_off(root, approvals, name));
+            entries
+        })
         .find(|(_, command)| is_same(&expand(command), proc))
         .map(|(name, _)| name)
         .or_else(|| with_com(|| in_folders(proc)))
@@ -29,15 +42,18 @@ fn is_same(entry: &str, proc: &Proc) -> bool {
 }
 
 fn in_folders(proc: &Proc) -> Option<String> {
-    ["APPDATA", "ProgramData"]
-        .iter()
-        .filter_map(|root| std::env::var(root).ok())
-        .filter_map(|root| {
-            Path::new(&root).join(r"Microsoft\Windows\Start Menu\Programs\Startup").read_dir().ok()
+    [("APPDATA", HKEY_CURRENT_USER), ("ProgramData", HKEY_LOCAL_MACHINE)]
+        .into_iter()
+        .filter_map(|(variable, root)| Some((std::env::var(variable).ok()?, root)))
+        .filter_map(|(folder, root)| {
+            let folder = Path::new(&folder).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+            Some(folder.read_dir().ok()?.flatten().map(move |entry| (entry, root)))
         })
         .flatten()
-        .flatten()
-        .map(|entry| entry.path())
+        .filter(|(entry, root)| {
+            !settings::is_turned_off(*root, APPROVED_FOLDER, &entry.file_name().to_string_lossy())
+        })
+        .map(|(entry, _)| entry.path())
         .find(|path| target(path.as_path()).is_some_and(|t| starts(&t, proc)))
         .and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
 }
