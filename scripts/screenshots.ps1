@@ -107,15 +107,19 @@ Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -File $demo\sy
 Start-Sleep 9
 Test-Answer "terminal" "That was sync-notes.ps1", "Acme Launcher started it"
 
-Start-Process "$demo\AcmeLauncher.exe" "cmd.exe /c $demo\check-for-updates.bat"
-Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -File $demo\sync-notes.ps1"
-Start-Sleep 9
-Test-Answer "pair-second" "Acme Launcher started it"
-$second = (Get-Clipboard -Raw).Split("`n")[0]
-Press-Key 0x28
-Test-Answer "pair-first" "Acme Launcher started it"
-$first = (Get-Clipboard -Raw).Split("`n")[0]
-if ($first -eq $second) { $failed += "both flashes got the same name: $first" }
+foreach ($round in 1..3) {
+    Start-Process "$demo\AcmeLauncher.exe" "cmd.exe /c $demo\check-for-updates.bat"
+    Start-Process "$demo\AcmeLauncher.exe" "powershell.exe -NoProfile -File $demo\sync-notes.ps1"
+    Start-Sleep 8
+    Test-Answer "pair-second" "Acme Launcher started it"
+    $second = (Get-Clipboard -Raw).Split("`n")[0]
+    Press-Key 0x28
+    Test-Answer "pair-first" "Acme Launcher started it"
+    $first = (Get-Clipboard -Raw).Split("`n")[0]
+    Press-Key 0x24
+    $programs = @($first, $second | ForEach-Object { ($_ -split " \(")[0].Split(" ")[-1] })
+    if ($programs[0] -eq $programs[1]) { $failed += "both flashes got the same name: $first" }
+}
 
 $cpu = $app.TotalProcessorTime.TotalSeconds
 Start-Sleep 10

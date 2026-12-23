@@ -21,7 +21,7 @@ fn is_encoded_flag(word: &str) -> bool {
 
 fn decode(text: &str) -> Option<String> {
     let bytes = base64(text)?;
-    let wide: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let wide: Vec<u16> = bytes.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
     let text = String::from_utf16(&wide).ok()?;
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!text.is_empty()).then_some(text)

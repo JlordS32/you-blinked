@@ -11,6 +11,7 @@ const SCAN_EVERY_WITHOUT_NEWBORNS: Duration = Duration::from_millis(100);
 const TERMINAL_DELAY: i64 = 8 * clock::SECOND;
 const HANDOFF_DELAY: i64 = 3 * clock::SECOND;
 const SAME_MOMENT: i64 = clock::SECOND / 4;
+const CLEAR_LEAD: i64 = clock::SECOND / 20;
 const MOST_CLAIMS: usize = 100;
 
 pub enum Note {
@@ -26,8 +27,15 @@ pub struct Sighting {
     pub sure: bool,
 }
 
+struct Handoff<'a> {
+    host: (u32, i64),
+    client: &'a Proc,
+    sure: bool,
+}
+
 struct Claim {
     key: u64,
+    host: Option<(u32, i64)>,
     pid: u32,
     created: i64,
     sure: bool,
@@ -63,6 +71,7 @@ fn keep_up(notes: Receiver<Note>, seen: Sender<Sighting>) {
         match note {
             Ok(Note::TerminalOpened { key, at }) => keeper.claim(key, at),
             Ok(Note::Flashed(flash)) => {
+                keeper.settle(flash.key);
                 if let Some(sighting) = keeper.explain(&flash) {
                     let _ = seen.send(sighting);
                 }
@@ -85,10 +94,15 @@ impl Keeper {
         let handoffs: Vec<&Proc> = started.into_iter().filter(is_ours).collect();
         if let Some(oldest) = handoffs.last() {
             let (pid, created, sure) = (oldest.pid, oldest.created, handoffs.len() == 1);
-            self.claims.push(Claim { key, pid, created, sure });
+            self.claims.push(Claim { key, host: None, pid, created, sure });
             let too_many = self.claims.len().saturating_sub(MOST_CLAIMS);
             self.claims.drain(..too_many);
         }
+    }
+
+    fn settle(&mut self, key: u64) {
+        let Some(i) = self.claims.iter().position(|c| c.key == key) else { return };
+        self.claims[i].host = self.handed_over(&self.claims[i]).map(|h| h.host);
     }
 
     fn explain(&self, flash: &Flash) -> Option<Sighting> {
@@ -104,8 +118,8 @@ impl Keeper {
 
     fn culprit(&self, flash: &Flash) -> Option<(&Proc, bool)> {
         if let Some(claim) = self.claims.iter().find(|c| c.key == flash.key) {
-            if let Some((client, sure)) = self.handed_over(claim) {
-                return Some((client, sure && claim.sure));
+            if let Some(handoff) = self.handed_over(claim) {
+                return Some((handoff.client, handoff.sure && claim.sure));
             }
         }
         let owner = self.procs.at(flash.pid, flash.at)?;
@@ -115,24 +129,26 @@ impl Keeper {
         Some((owner, true))
     }
 
-    fn handed_over(&self, claim: &Claim) -> Option<(&Proc, bool)> {
+    fn handed_over(&self, claim: &Claim) -> Option<Handoff<'_>> {
         let receiver = self.procs.at(claim.pid, claim.created)?;
-        let ended = receiver.ended();
-        let ended_with_it = |host: &Proc| match (ended, host.ended()) {
-            (Some(receiver), Some(host)) => (host - receiver).abs() <= SAME_MOMENT,
-            (None, None) => true,
-            _ => false,
-        };
         let from = receiver.created - HANDOFF_DELAY;
-        let hosts: Vec<&Proc> = self
-            .procs
-            .started_between("conhost.exe", from, receiver.created)
-            .into_iter()
-            .filter(|h| !h.command.contains("--headless"))
-            .collect();
-        let lasting: Vec<&Proc> = hosts.iter().copied().filter(|h| ended_with_it(h)).collect();
-        let host = lasting.first().or(hosts.first())?;
-        Some((self.procs.at(host.parent, host.created)?, lasting.len() == 1))
+        let is_free = |h: &&Proc| {
+            let taken = self.claims.iter().any(|c| c.key != claim.key && c.host == Some((h.pid, h.created)));
+            !taken && !h.command.contains("--headless")
+        };
+        let gap = |host: &Proc| match (receiver.ended(), host.ended()) {
+            (Some(receiver), Some(host)) => (host - receiver).abs(),
+            (None, None) => 0,
+            _ => i64::MAX,
+        };
+        let started = self.procs.started_between("conhost.exe", from, receiver.created);
+        let mut hosts: Vec<(i64, &Proc)> = started.into_iter().filter(is_free).map(|h| (gap(h), h)).collect();
+        hosts.sort_by_key(|(gap, _)| *gap);
+        let (best, host) = *hosts.first()?;
+        let runner_up = hosts.get(1).map_or(i64::MAX, |(gap, _)| *gap);
+        let sure = best <= SAME_MOMENT && runner_up > SAME_MOMENT.min(best.saturating_mul(4).max(CLEAR_LEAD));
+        let client = self.procs.at(host.parent, host.created)?;
+        Some(Handoff { host: (host.pid, host.created), client, sure })
     }
 }
 
@@ -227,7 +243,7 @@ mod tests {
     fn a_close_call_is_not_called_sure() {
         let mut k = keeper();
         k.flash(10, "backup.exe", 100, 130);
-        k.hidden(20, "node.exe", 101, 131);
+        k.hidden(20, "node.exe", 101, 130);
         k.claim(1, tenths(107));
         assert!(!k.blamed(1).1);
     }
@@ -236,9 +252,11 @@ mod tests {
     fn two_flashes_close_together_get_two_names() {
         let mut k = keeper();
         k.flash(10, "first.exe", 100, 130);
-        k.flash(20, "second.exe", 101, 140);
+        k.flash(20, "second.exe", 101, 131);
         k.claim(1, tenths(107));
         k.claim(2, tenths(108));
+        k.settle(1);
+        k.settle(2);
         assert_eq!(k.blamed(1).0, "first.exe");
         assert_eq!(k.blamed(2).0, "second.exe");
     }
