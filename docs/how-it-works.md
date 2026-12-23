@@ -2,45 +2,54 @@
 
 The code has no comments. This page holds the reasons.
 
-## The files
+## Three threads
+
+| Thread | Files | Job |
+| --- | --- | --- |
+| Window | `window.rs`, `watch.rs` | Draws, listens for windows appearing and vanishing. Must never wait, or it would miss a flash. |
+| Keeper | `keeper.rs`, `procs.rs` | Tracks every process and decides which one a window belonged to |
+| Explainer | `explain.rs`, `report.rs` | Reads files, signatures, startup items and tasks, and writes the words |
+
+They pass messages one way: window, keeper, explainer, and back to the window. Nothing is shared, so there are no locks.
+
+## The other files
 
 | File | Job |
 | --- | --- |
-| `src/main.rs` | Starts the app |
-| `src/window.rs` | The window, its messages and what the app remembers |
-| `src/view.rs` | Draws everything inside the window |
-| `src/eye.rs` | Draws the eye, pixel by pixel, at any size and openness |
-| `src/tray.rs` | The icon next to the clock and its menu |
-| `src/watch.rs` | Notices windows that appear and vanish |
-| `src/procs.rs` | Remembers every process, including ones that already closed |
-| `src/why.rs` | Works out who is to blame from a chain of processes |
-| `src/tasks.rs` | Finds the scheduled task that started a program |
-| `src/report.rs` | Turns all of it into plain words |
-| `src/system.rs` | Clipboard, opening folders and starting with Windows |
-| `src/clock.rs` | Times and dates |
+| `why.rs` | Finds who is to blame in a chain of processes, and the script a program ran |
+| `tasks.rs` | Finds the scheduled task that started a program, and turns tasks on and off |
+| `startup.rs` | Finds the startup item that started a program |
+| `signature.rs` | Asks Windows who signed a program |
+| `decode.rs` | Reads PowerShell commands that were scrambled with base64 |
+| `view.rs`, `eye.rs` | Draw the window and the eye. See [art.md](art.md). |
+| `access.rs` | Describes the window to screen readers |
+| `tray.rs` | The icon next to the clock and its menu |
+| `settings.rs` | What is remembered between runs |
+| `system.rs` | Clipboard, showing a file and asking for admin rights |
+| `clock.rs` | Times and dates |
 
 ## Noticing a flash
 
-Windows sends an event each time any window appears, hides or closes (`SetWinEventHook`). No admin rights are needed. A window counts as a flash when all of these are true:
+Windows sends an event each time a window appears, hides or closes (`SetWinEventHook`). No admin rights are needed. A window counts as a flash when all of these are true:
 
 - It was gone within 5 seconds.
 - It is a console, or a normal window with a title bar and a real size. Menus, tooltips and invisible helper windows are ignored.
 - It does not belong to a visible parent window, so ordinary dialogs are ignored.
-- For anything but a console, its program has no other window left on screen. A splash screen is not a mystery. The app waits one second before checking this, because the main window often opens just after the splash closes.
-- It is not a File Explorer window, because those only open when you ask.
+- For anything but a console: one second later its program has no window on screen, and neither has anything that program started. So splash screens and launchers are ignored.
+- It is not a File Explorer window, because those open when you ask.
 
-A timer checks every 50 ms as well, because a program that is killed does not always send the closing event.
+While a window is being watched, a timer checks it every 50 ms as well, because a program that is killed does not always send the closing event. The timer stops when there is nothing to watch.
 
 ## Knowing who it was
 
-By the time a window has vanished, its program has usually closed too, and Windows forgets closed programs at once. So a background thread writes down every process as it starts and keeps the closed ones for 15 minutes.
+By the time a window has vanished, its program has usually closed too, and Windows forgets closed programs at once. So the keeper writes down every process as it starts. It keeps closed ones for 15 minutes, and at most 5,000 of them.
 
 It does this in two ways:
 
-- **Every 15 ms it asks for newborns.** `NtGetNextProcess` returns the process that comes after a given one in Windows' own list, and new processes join at the end. The app holds on to the last one it saw, so asking "anything after this?" is a single quick call. Holding it also keeps its place in the list after it closes.
-- **Every 3 seconds, and whenever a watched window appears, it lists everything.** `NtQuerySystemInformation` also shows processes the app may not open, such as system ones. This took about 10 ms on a busy PC, which is far too slow to do all the time.
+- **Every 15 ms it asks for newborns.** `NtGetNextProcess` returns the process that comes after a given one in Windows' own list, and new processes join at the end. The keeper holds on to the last one it saw, so asking "anything after this?" is a single call that takes well under a microsecond. Holding it also keeps its place in the list after it closes.
+- **Every 3 seconds, and for each watched window, it lists everything.** `NtQuerySystemInformation` also shows processes the app may not open, such as system ones. It takes 5 to 10 ms, which is far too slow to do all the time.
 
-If `NtGetNextProcess` is missing, the app falls back to a full list every 100 ms.
+If `NtGetNextProcess` is missing, the keeper falls back to a full list every 100 ms.
 
 The Windows SDK marks some fields of the full list as reserved, so `RawProcess` in `procs.rs` spells out the layout and checks its size when compiling.
 
@@ -55,10 +64,15 @@ Windows reports the real program as the owner of a classic console window. If it
 When Windows Terminal is the default, the flashing window belongs to Terminal, which knows nothing useful. But Windows leaves a trail each time:
 
 1. The real program starts, and Windows starts a `conhost.exe` under it.
-2. That conhost hands the window over to a new `OpenConsole.exe`.
+2. That conhost hands the console over to a new `OpenConsole.exe`.
 3. Terminal opens the window.
 
-So the app finds the `OpenConsole.exe` first, then the `conhost.exe` that started just before it, and the answer is that conhost's parent. Programs that run hidden consoles, such as an editor calling git, have a conhost but never an `OpenConsole.exe`, so they are not blamed. If two programs fit, the one that has closed wins. If there is still more than one, the app says "That was most likely". An `OpenConsole.exe` started by Terminal itself means you opened a Terminal window yourself.
+The keeper follows it backwards:
+
+- **Window to OpenConsole.** The moment a Terminal window opens, it claims the oldest `OpenConsole.exe` from the last 8 seconds that no other window has claimed. An `OpenConsole.exe` started by Terminal itself does not count: that is a Terminal you opened.
+- **OpenConsole to conhost.** Programs that run hidden consoles, such as an editor calling git, have a conhost too. But the conhost that handed over waits for its `OpenConsole.exe`, so both end at nearly the same moment. The conhost whose end is closest wins. The keeper holds a handle to these two kinds of process, because that gives the exact end time.
+
+If another conhost ended almost as close, or another `OpenConsole.exe` was waiting, the app says "That was most likely".
 
 ## Knowing why
 
@@ -68,19 +82,41 @@ The app walks up from the program to its parent, and skips go-betweens such as `
 | --- | --- |
 | The Task Scheduler service | A scheduled task, looked up by name |
 | `services.exe` | A Windows service |
-| `explorer.exe` | You, a shortcut or a startup item |
+| `explorer.exe` | A startup item, if one matches. Otherwise you, or a shortcut. |
 | `svchost.exe` and similar | Windows itself |
 | Anything else | That app |
 | Nobody, it already closed | The app says the trail ends there |
 
-If the program was running a script, the script's name is the headline, because "update.bat" says more than "Command Prompt".
+If the program was running a script, the script's name is the headline, because "update.bat" says more than "Command Prompt". Then the signature is left out, since it would only say that Microsoft made Command Prompt.
 
 ### Which task
 
-The app reads every scheduled task it is allowed to see and looks for one that runs the same program. Then either the arguments must match, or the task must have run within 15 seconds of that moment. A match in time wins over a match in arguments. If the arguments differ, the app says "most likely". This runs on its own thread, because reading all tasks can take seconds.
+The app reads every scheduled task it is allowed to see and looks for one that runs the same program. Then either the arguments must match, or the task must have run within 15 seconds of that moment. A match in time wins over a match in arguments. If the arguments differ, the app says "most likely". Reading all tasks can take seconds, so each search has its own thread, and the answer is filled in when it arrives.
+
+To turn a task off, the app tries as itself first. If Windows refuses, it starts a second copy of itself with `--task-off` and the task's path, and Windows asks for admin rights.
+
+### Who signed it
+
+`WinVerifyTrust` checks the signature inside the file, and then the catalogues that Windows keeps for its own files. It uses only what is already on the PC, so nothing goes online. That also means a certificate that was withdrawn recently still counts.
 
 ## Privacy
 
 What the app sees is never written to disk and never leaves the computer. Command lines can hold passwords, so they only live in memory, until you press "Copy details".
 
-Two small things go in the registry, under the current user: whether to start with Windows, and whether the "Still watching" hint was shown.
+These go in the registry under `HKEY_CURRENT_USER\Software\YouBlinked`:
+
+- whether to tell you about each flash
+- whether the "Still watching" hint was shown
+- what to ignore: the file and the program that started it, never the command line
+
+"Start with Windows" adds one entry to the usual `Run` key.
+
+## Testing
+
+`cargo test` runs on Windows, and under Wine from Linux. Some checks skip themselves in Wine, because it cannot read command lines or signatures.
+
+`scripts/screenshots.ps1` tests the whole app on GitHub's Windows machines. It flashes real windows from invented Acme programs, as a normal user with hidden consoles running as noise, and checks every answer. It also takes the pictures for the README and pushes them to the `ci-shots` branch. It changes terminal settings, so it refuses to run anywhere else.
+
+## Releasing
+
+Raise the version in `Cargo.toml`, add it to `CHANGELOG.md`, and push a tag such as `v1.0.1`. `release.yml` tests, builds for x64 and ARM64, and publishes the zips with checksums.

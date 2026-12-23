@@ -107,7 +107,7 @@ $parts = $root.FindAll("Descendants", [System.Windows.Automation.Condition]::Tru
 "--- what a screen reader sees"
 $heard = $parts | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" }
 $heard
-foreach ($part in "Turn task off", "Copy details", "That was check-for-updates.bat") {
+foreach ($part in "Turn task off", "Show script", "That was check-for-updates.bat") {
     if (-not "$heard".Contains($part)) { $failed += "a screen reader cannot find: $part" }
 }
 
