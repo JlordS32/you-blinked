@@ -186,18 +186,22 @@ fn redraw_eye(window: HWND) {
 }
 
 fn read_news(window: HWND) {
-    let (mut caught, mut failed) = (None, false);
+    let (mut caught, mut told, mut failed) = (None, None, false);
     with_app(|app| {
         while let Ok(news) = app.news.try_recv() {
             match news {
                 News::Report(report) if app.ignored.contains(&report.key) => {}
                 News::Report(report) => {
                     caught = Some(report.clone());
+                    if !report.searching {
+                        told = Some(report.clone());
+                    }
                     app.add(*report);
                 }
                 News::Task(id, task) => {
                     if let Some(report) = app.reports.iter_mut().find(|r| r.id == id) {
                         report.explain_task(task);
+                        told = Some(Box::new(report.clone()));
                     }
                 }
                 News::Switched { id, on, done } => {
@@ -214,9 +218,9 @@ fn read_news(window: HWND) {
     if let Some(report) = caught {
         let icon = with_app(|app| app.icon).unwrap_or_default();
         tray::show(window, icon, &format!("You Blinked\nLast: {}", report.name));
-        if settings::notifies() && !is_in_front(window) {
-            tray::say(window, &report.headline(), &report.why);
-        }
+    }
+    if let Some(report) = told.filter(|_| settings::notifies() && !is_in_front(window)) {
+        tray::say(window, &report.headline(), &report.why);
     }
     refresh(window);
     if failed {
@@ -385,10 +389,12 @@ fn switch_task(window: HWND) {
     });
     let Some((mailbox, id, task)) = found.flatten() else { return };
     let name = task.name();
+    let doubt =
+        if task.sure { "" } else { "I think this is the task behind the flash, but I'm not sure.\n\n" };
     let words = if task.on {
-        format!("Turn off the scheduled task \"{name}\"?\n\nIt won't run again until you turn it back on. If it installs updates, those stop too.")
+        format!("{doubt}Turn off the scheduled task \"{name}\"?\n\nIt won't run again until you turn it back on. If it installs updates, those stop too.")
     } else {
-        format!("Turn the scheduled task \"{name}\" back on?")
+        format!("{doubt}Turn the scheduled task \"{name}\" back on?")
     };
     if ask(window, &words) {
         explain::switch_task(mailbox, id, task.path, !task.on);
@@ -514,6 +520,14 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             redraw_eye(window);
         }
         access::PRESSED => match access::pressed(w.0) {
+            Some(access::Press::Spot(spot)) if l.0 != 0 => {
+                with_app(|app| {
+                    if app.current().is_some_and(|r| view::buttons(r).contains(&spot)) {
+                        app.focus = Some(spot);
+                    }
+                });
+                refresh(window);
+            }
             Some(access::Press::Spot(spot)) => act(window, spot),
             Some(access::Press::Report(id)) => {
                 let place = with_app(|app| app.reports.iter().rev().position(|r| r.id == id)).flatten();

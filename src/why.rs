@@ -32,10 +32,12 @@ fn is_one_of(proc: &Proc, names: &[&str]) -> bool {
 
 pub fn why(chain: &[Proc], scheduler: Option<u32>) -> (Why, usize) {
     for (i, proc) in chain.iter().enumerate().skip(1) {
-        if is_one_of(proc, &MIDDLEMEN) {
+        if is_one_of(proc, &MIDDLEMEN) && !proc.is_impostor() {
             continue;
         }
-        let why = if Some(proc.pid) == scheduler {
+        let why = if proc.is_impostor() {
+            Why::App
+        } else if Some(proc.pid) == scheduler {
             Why::Task
         } else if proc.is("services.exe") {
             Why::Service
@@ -86,6 +88,20 @@ mod tests {
         let chain = chain(&["cmd.exe", "wscript.exe", "svchost.exe", "services.exe"]);
         assert_eq!(why(&chain, Some(12)), (Why::Task, 2));
         assert_eq!(why(&chain, Some(99)), (Why::Windows, 2));
+    }
+
+    #[test]
+    fn programs_that_borrow_a_windows_name_are_not_windows() {
+        for name in ["svchost.exe", "winlogon.exe", "services.exe", "explorer.exe", "cmd.exe"] {
+            let mut chain = chain(&["cmd.exe", name, "Discord.exe"]);
+            chain[1].path = format!(r"C:\Users\me\AppData\Roaming\{name}");
+            assert_eq!(why(&chain, None), (Why::App, 1), "{name}");
+            chain[1].path = format!(r"{}\Temp\{name}", std::env::var("SystemRoot").unwrap());
+            assert_eq!(why(&chain, None), (Why::App, 1), "{name}");
+        }
+        let mut chain = chain(&["cmd.exe", "svchost.exe"]);
+        chain[1].path = format!(r"{}\System32\svchost.exe", std::env::var("SystemRoot").unwrap());
+        assert_eq!(why(&chain, None), (Why::Windows, 1));
     }
 
     #[test]

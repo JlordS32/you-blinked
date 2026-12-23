@@ -49,11 +49,12 @@ The app is not signed, so Windows may show a blue "Windows protected your PC" bo
 | --- | --- |
 | **That was** `backup.bat` | The script or program behind the window, even inside Command Prompt, PowerShell or Windows Terminal |
 | Task Scheduler ran it for the task "Backup" | The scheduled task, what it is for and when it runs again |
-| It starts by itself when you sign in | The startup item, by name |
+| It is set to start by itself when you sign in | The startup item, by name |
 | Discord started it | The app that opened it |
 | Hidden command: ... | What a scrambled PowerShell command really says |
 | Signed by Acme Software | Who made the program, checked by Windows |
 | Comes back about every 10 minutes | It has flashed three times or more, at a steady pace |
+| Not the svchost.exe that comes with Windows | It borrows the name of a Windows program but sits in another folder. Take a closer look. |
 | That was **most likely** ... | Several programs started at the same moment, so this is the best match |
 
 <p align="center">
@@ -73,7 +74,7 @@ Then you can **copy the details**, **show the file**, **turn the task off** (and
 
 **Does it need admin rights?** Not to watch. Windows asks for them only when you turn off a task that needs them.
 
-**What does it miss?** Anything that flashed before it was running, windows without a title bar, windows that stay longer than 5 seconds, and folders you open yourself. If a program closes within a few thousandths of a second, its name can be lost. It also misses a second window from an app that is already open, and consoles that open as a tab in a Windows Terminal you already have.
+**What does it miss?** Anything that flashed before it was running, windows without a title bar, windows that stay longer than 5 seconds, and folders you open yourself. If a program closes within a few thousandths of a second, its name can be lost, or the flash missed. It also misses a second window from an app that is already open, and consoles that open as a tab in a Windows Terminal you already have.
 
 **Why not Linux or macOS?** [The plan](docs/plan.md#4-platforms) explains. In short, this is a Windows mystery.
 

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::core::{s, w, PWSTR};
@@ -14,6 +14,7 @@ use windows::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING, WAIT_OBJECT_0,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_BASIC_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -27,6 +28,31 @@ const KEEP_DEAD: Duration = Duration::from_secs(15 * 60);
 const MOST_DEAD: usize = 5000;
 const LONGEST_COMMAND: usize = 16 * 1024;
 const HELPERS: [&str; 2] = ["conhost.exe", "OpenConsole.exe"];
+const WINDOWS_PROGRAMS: [&str; 14] = [
+    "services.exe",
+    "explorer.exe",
+    "svchost.exe",
+    "wmiprvse.exe",
+    "dllhost.exe",
+    "runtimebroker.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "conhost.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "rundll32.exe",
+];
+const WINDOWS_FOLDERS: [&str; 7] = [
+    "",
+    r"\system32",
+    r"\syswow64",
+    r"\system32\wbem",
+    r"\syswow64\wbem",
+    r"\system32\windowspowershell\v1.0",
+    r"\syswow64\windowspowershell\v1.0",
+];
 const DETAIL_TRIES: u8 = 5;
 
 #[repr(C)]
@@ -62,6 +88,15 @@ pub struct Proc {
 }
 
 impl Proc {
+    pub fn is_impostor(&self) -> bool {
+        if self.path.is_empty() || !WINDOWS_PROGRAMS.iter().any(|n| self.is(n)) {
+            return false;
+        }
+        let path = self.path.to_ascii_lowercase();
+        let folder = path.rsplit_once('\\').map_or("", |(folder, _)| folder);
+        !WINDOWS_FOLDERS.iter().any(|f| folder == format!("{}{f}", windows_folder()))
+    }
+
     pub fn is(&self, name: &str) -> bool {
         self.name.eq_ignore_ascii_case(name)
     }
@@ -74,6 +109,15 @@ impl Proc {
         let finished = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
         finished.then(|| times(handle)).flatten().map(|(_, ended)| ended)
     }
+}
+
+fn windows_folder() -> &'static str {
+    static FOLDER: OnceLock<String> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let mut text = [0u16; 260];
+        let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut text)) } as usize;
+        String::from_utf16_lossy(&text[..length.min(text.len())]).to_ascii_lowercase()
+    })
 }
 
 #[derive(Default)]

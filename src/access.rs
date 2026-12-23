@@ -43,7 +43,8 @@ impl ActionHandler for Presser {
     fn do_action(&mut self, request: ActionRequest) {
         if matches!(request.action, Action::Click | Action::Focus) {
             let (window, target) = (HWND(self.0 as _), WPARAM(request.target_node.0 as usize));
-            let _ = unsafe { PostMessageW(Some(window), PRESSED, target, LPARAM(0)) };
+            let only_focus = LPARAM(isize::from(request.action == Action::Focus));
+            let _ = unsafe { PostMessageW(Some(window), PRESSED, target, only_focus) };
         }
     }
 }

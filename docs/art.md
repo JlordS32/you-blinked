@@ -24,7 +24,7 @@ The eye is the only character. It is wide awake after a catch, heavy-lidded whil
 | Ember | `#F2542D` | The iris, and the close button in pictures, nothing else |
 | Muted | `#625742` | Quiet text on paper, the title bar stripes |
 | Dust | `#B9AD95` | Quiet text on ink |
-| Rust | `#9E2F14` | "Not signed" warnings, the focus ring |
+| Rust | `#9E2F14` | "Not signed" and "Not the one that comes with Windows" warnings, the focus ring |
 | Soot | `#30271C` | The selected row |
 
 Text keeps a contrast of at least 4.5:1. Ember is too light for small text on paper.

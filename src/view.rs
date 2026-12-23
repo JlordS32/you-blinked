@@ -69,7 +69,7 @@ pub enum Spot {
     Ignore,
 }
 
-pub const BUTTONS: [Spot; 4] = [Spot::Copy, Spot::ShowFile, Spot::SwitchTask, Spot::Ignore];
+pub const BUTTONS: [Spot; 4] = [Spot::Copy, Spot::ShowFile, Spot::Ignore, Spot::SwitchTask];
 
 struct Pen {
     dc: HDC,
@@ -335,7 +335,7 @@ fn parts(report: &Report, large: bool) -> Vec<Part> {
     parts.push(part(report.why.clone(), 4, text(pick(20, 16), INK), pick(14, 8)));
     let notes = report.notes();
     if !notes.is_empty() {
-        let tone = if notes.starts_with("Not signed") { RUST } else { MUTED };
+        let tone = if notes.starts_with("Not ") { RUST } else { MUTED };
         parts.push(part(notes, 2, text(pick(15, 13), tone), pick(8, 4)));
     }
     parts

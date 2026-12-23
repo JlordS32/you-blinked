@@ -39,7 +39,7 @@ Windows sends an event each time a window appears, hides or closes (`SetWinEvent
 - For anything but a console: one second later its program has no window on screen, and neither has anything that program started. So splash screens and launchers are ignored.
 - It is not a File Explorer window, because those open when you ask.
 
-A window of a Store app belongs to `ApplicationFrameHost.exe`, so the app looks at the `CoreWindow` inside it to find the real program. If there is none, the flash is dropped rather than blamed on the frame.
+A window of a Store app belongs to `ApplicationFrameHost.exe`, so the app looks at the `CoreWindow` inside it to find the real program. If there is none, the flash is dropped rather than blamed on the frame. Store apps often start out hidden, so many of their flashes are missed.
 
 ### What it cannot see
 
@@ -97,6 +97,8 @@ The app walks up from the program to its parent, and skips go-betweens such as `
 | `svchost.exe`, `dllhost.exe`, `RuntimeBroker.exe` | A Windows service, with the same warning |
 | Anything else | That app |
 | Nobody, it already closed | The app says the trail ends there |
+
+These special meanings count only when the file really is in one of Windows' own program folders. A `svchost.exe` in any other folder, even `C:\Windows\Temp`, is treated as an ordinary app, and the answer says that it is not the one that comes with Windows. If Windows won't reveal a path, the name is believed.
 
 If the program was running a script, the script's name is the headline, because "update.bat" says more than "Command Prompt". Then the signature is left out, since it would only say that Microsoft made Command Prompt. When a shell ran a plain command, the app says that the shell is part of Windows and that the command is what matters, because a signed shell proves nothing about its command.
 

@@ -28,6 +28,8 @@ pub struct Report {
     pub decoded: Option<String>,
     pub trail: String,
     pub path: String,
+    pub starter: String,
+    pub searching: bool,
     pub script: Option<String>,
     pub at: i64,
     pub lasted: Duration,
@@ -59,12 +61,16 @@ impl Report {
             }
             Why::Explorer => match startup::find(first) {
                 Some(entry) => (
-                    format!("It starts by itself when you sign in. The startup item is called \"{entry}\"."),
+                    format!("It is set to start by itself when you sign in. The startup item is called \"{entry}\"."),
                     format!("Startup: {entry}"),
                 ),
                 None => ("You opened it, or a shortcut did.".into(), "You or a shortcut".into()),
             },
             Why::Windows => through_windows(&seen.chain[origin].name),
+            Why::App if seen.chain[origin].is_impostor() => {
+                let Proc { name, path, .. } = &seen.chain[origin];
+                (format!("A program called {name} started it, but it is not the one that comes with Windows. Its file is {path}"), format!("Not Windows' {name}"))
+            }
             Why::App => {
                 let app = friendly_name(&seen.chain[origin]);
                 (format!("{app} started it."), app)
@@ -74,7 +80,7 @@ impl Report {
                 "Starter already closed".into(),
             ),
         };
-        let maker = if runner.is_some() { String::new() } else { maker(culprit) };
+        let maker = if runner.is_some() && !culprit.is_impostor() { String::new() } else { maker(culprit) };
         let command = if culprit.command.is_empty() { &culprit.path } else { &culprit.command };
         let what = script.as_ref().filter(|_| runner.is_some()).unwrap_or(&culprit.path);
         let what = if what.is_empty() { &name } else { what };
@@ -94,6 +100,8 @@ impl Report {
             decoded: decode::hidden_powershell(culprit),
             trail: why::trail(&seen.chain[..=origin]),
             path: culprit.path.clone(),
+            starter: seen.chain[origin].path.clone(),
+            searching: task_program.is_some(),
             script: script.filter(|s| Path::new(s).exists()),
             at: seen.at,
             lasted: seen.lasted,
@@ -119,6 +127,7 @@ impl Report {
     }
 
     pub fn explain_task(&mut self, task: Option<Task>) {
+        self.searching = false;
         let Some(task) = task else {
             self.why = "Task Scheduler ran it, but Windows won't show me which task.".into();
             return;
@@ -197,6 +206,9 @@ impl Report {
         if let Some(task) = &self.task {
             text += &format!("Task: {}\n", task.path);
         }
+        if !self.starter.is_empty() && self.starter != self.path {
+            text += &format!("Started by: {}\n", self.starter);
+        }
         if !self.trail.is_empty() {
             text += &format!("How it started: {}\n", self.trail);
         }
@@ -230,6 +242,9 @@ fn through_windows(host: &str) -> (String, String) {
 }
 
 fn maker(proc: &Proc) -> String {
+    if proc.is_impostor() {
+        return format!("Not the {} that comes with Windows. Its file is {}", proc.name, proc.path);
+    }
     match signature::of(&proc.path) {
         Some(Signature::By(_)) if script::is_windows_shell(proc) => {
             "This program is part of Windows. What matters is the command below.".into()
@@ -263,6 +278,9 @@ fn rhythm(times: &[i64]) -> Option<String> {
 }
 
 pub fn friendly_name(proc: &Proc) -> String {
+    if proc.is_impostor() {
+        return proc.name.clone();
+    }
     match proc.name.to_ascii_lowercase().as_str() {
         "cmd.exe" => "Command Prompt".into(),
         "powershell.exe" | "pwsh.exe" => "PowerShell".into(),
@@ -339,6 +357,25 @@ mod tests {
         assert_ne!(key("powershell Get-Date"), key("powershell -w hidden -enc AAAA"));
         assert_eq!(key("powershell  Get-Date"), key("powershell Get-Date"));
         assert!(!key("powershell -p secret").contains("secret"));
+    }
+
+    #[test]
+    fn points_out_programs_that_borrow_a_windows_name() {
+        let fake = |pid, name: &str| Proc {
+            pid,
+            name: name.into(),
+            path: format!(r"C:\Odd\{name}"),
+            ..Default::default()
+        };
+        let chain = vec![fake(3, "powershell.exe"), fake(2, "svchost.exe")];
+        let seen = Sighting { chain, at: 0, lasted: Duration::ZERO, sure: true };
+        let r = Report::new(1, seen, None).0;
+        assert_eq!(r.name, "powershell.exe");
+        assert!(
+            r.why.contains("not the one that comes with Windows") && r.why.contains(r"C:\Odd\svchost.exe")
+        );
+        assert!(r.maker.starts_with("Not the powershell.exe"));
+        assert!(r.details().contains(r"Started by: C:\Odd\svchost.exe"));
     }
 
     #[test]

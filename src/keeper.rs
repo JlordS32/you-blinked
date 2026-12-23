@@ -113,7 +113,8 @@ impl Keeper {
         };
         if flash.kind == Kind::Window {
             let opened_something = || self.procs.living_children(proc).into_iter().any(has_a_window);
-            if NOT_A_MYSTERY.iter().any(|n| proc.is(n)) || opened_something() {
+            let expected = NOT_A_MYSTERY.iter().any(|n| proc.is(n)) && !proc.is_impostor();
+            if expected || opened_something() {
                 return None;
             }
         }

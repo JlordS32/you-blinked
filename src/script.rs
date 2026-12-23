@@ -16,6 +16,9 @@ const POWERSHELL_FLAGS_WITH_VALUES: [&str; 9] = [
     "workingdirectory",
 ];
 
+const FLAGS_WITH_VALUES: [&str; 8] =
+    ["-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-X", "-W"];
+
 #[derive(Debug, PartialEq)]
 pub struct Script {
     pub name: String,
@@ -130,6 +133,9 @@ fn by_powershell(arguments: &str) -> Option<String> {
 }
 
 fn called(text: &str) -> Option<String> {
+    if let Some((word, _)) = next_word(text).filter(|(word, _)| is_one_file(word)) {
+        return Some(word);
+    }
     let text = text.trim_start().trim_start_matches(['"', '&', '.', '{', ' ']);
     if let Some(inside) = text.strip_prefix('\'') {
         return inside.split('\'').next().map(str::to_string);
@@ -144,6 +150,10 @@ fn first_plain(arguments: &str, flag: char) -> Option<String> {
         let (word, after) = next_word(rest)?;
         if ["-c", "-m", "-e", "-p"].contains(&word.as_str()) {
             return None;
+        }
+        if FLAGS_WITH_VALUES.contains(&word.as_str()) {
+            rest = next_word(after)?.1;
+            continue;
         }
         if !word.starts_with(flag) {
             return Some(word);
@@ -176,6 +186,9 @@ mod tests {
             ("powershell.exe", r"powershell -w hidden C:\x\sync.ps1", "sync.ps1"),
             ("powershell.exe", r#"powershell -Command "& 'C:\my x\sync.ps1' -Now""#, "sync.ps1"),
             ("wscript.exe", r#""C:\Windows\System32\WScript.exe" //B "C:\a b\run.vbs""#, "run.vbs"),
+            ("powershell.exe", r#"powershell "C:\a b\x.ps1""#, "x.ps1"),
+            ("node.exe", "node -r ./hook.js app.js", "app.js"),
+            ("python.exe", "python -X utf8 tool.py", "tool.py"),
             ("python.exe", "python -u main.py --log other.js", "main.py"),
         ];
         for (name, command, expected) in cases {

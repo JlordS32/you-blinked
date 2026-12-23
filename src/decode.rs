@@ -1,16 +1,24 @@
 use crate::procs::Proc;
 
 pub fn hidden_powershell(proc: &Proc) -> Option<String> {
-    if !proc.is("powershell.exe") && !proc.is("pwsh.exe") {
-        return None;
+    let mut words = proc.command.split_whitespace();
+    if proc.is("powershell.exe") || proc.is("pwsh.exe") {
+        words.next();
+    } else {
+        words.find(|word| is_powershell(word))?;
     }
-    let mut words = proc.command.split_whitespace().skip(1);
     while let Some(word) = words.next() {
         if is_encoded_flag(word) {
             return decode(words.next()?.trim_matches('"'));
         }
     }
     None
+}
+
+fn is_powershell(word: &str) -> bool {
+    let word = word.trim_matches('"').to_ascii_lowercase();
+    let name = word.rsplit(['\\', '/']).next().unwrap_or_default();
+    ["powershell", "powershell.exe", "pwsh", "pwsh.exe"].contains(&name)
 }
 
 fn is_encoded_flag(word: &str) -> bool {
@@ -65,6 +73,8 @@ mod tests {
             assert_eq!(read("PowerShell.exe", &command).as_deref(), Some("dir \"c:\\\""));
         }
         assert_eq!(read("cmd.exe", &format!("cmd -e {code}")), None);
+        let inside = format!(r"cmd /c C:\W\powershell.exe -w hidden -enc {code}");
+        assert_eq!(read("cmd.exe", &inside).as_deref(), Some("dir \"c:\\\""));
         assert_eq!(read("powershell.exe", "powershell -ExecutionPolicy Bypass -File a.ps1"), None);
         assert_eq!(read("powershell.exe", "powershell -enc !!!"), None);
     }

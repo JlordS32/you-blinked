@@ -1,6 +1,6 @@
 # Plan for 1.0
 
-The small version names the program behind a flash and says why it ran. A fresh reviewer scored it 7.6 out of 10. This plan takes it from there to something worth launching.
+The small version names the program behind a flash and says why it ran. This plan takes it from there to something worth launching.
 
 **Who it is for:** anyone who has seen a black window pop up, vanish, and leave them wondering if they have a virus.
 
