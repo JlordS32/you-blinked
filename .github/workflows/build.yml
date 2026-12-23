@@ -3,11 +3,17 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  windows:
+  test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test --release --locked -- --test-threads 1 --nocapture
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
       - run: scripts/screenshots.ps1
         shell: pwsh

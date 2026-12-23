@@ -8,7 +8,7 @@ use windows::Win32::System::Variant::VariantTimeToSystemTime;
 
 pub const SECOND: i64 = 10_000_000;
 
-fn join(t: FILETIME) -> i64 {
+pub fn join(t: FILETIME) -> i64 {
     ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
 }
 

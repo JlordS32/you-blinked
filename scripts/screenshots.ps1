@@ -5,7 +5,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class Win {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, IntPtr t);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -15,7 +15,7 @@ public static class Win {
 New-Item -ItemType Directory -Force shots | Out-Null
 
 function Save-Window($name) {
-    $window = [Win]::FindWindow("YouBlinkedWindow", $null)
+    $window = [Win]::FindWindow("YouBlinkedWindow", [IntPtr]::Zero)
     $r = New-Object Win+Rect
     [void][Win]::GetWindowRect($window, [ref]$r)
     $bitmap = New-Object System.Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)

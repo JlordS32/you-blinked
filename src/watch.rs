@@ -1,6 +1,6 @@
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -9,10 +9,12 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::clock;
-use crate::procs::{Proc, Procs};
+use crate::procs::{Newborns, Proc, Procs};
 
 const FLASH: Duration = Duration::from_secs(5);
-const SCAN_EVERY: Duration = Duration::from_millis(40);
+const LOOK_EVERY: Duration = Duration::from_millis(15);
+const SCAN_EVERY: Duration = Duration::from_secs(3);
+const SCAN_EVERY_WITHOUT_NEWBORNS: Duration = Duration::from_millis(100);
 const TERMINAL_DELAY: i64 = 6 * clock::SECOND;
 
 const CONSOLE: &str = "ConsoleWindowClass";
@@ -30,7 +32,6 @@ struct Open {
     hwnd: HWND,
     class: String,
     pid: u32,
-    thread: u32,
     at: i64,
     since: Instant,
 }
@@ -50,16 +51,30 @@ pub fn start() {
     let procs = Arc::new(Mutex::new(Procs::default()));
     procs.lock().unwrap().scan();
     let background = Arc::downgrade(&procs);
-    std::thread::spawn(move || {
-        while let Some(procs) = background.upgrade() {
-            procs.lock().unwrap().scan();
-            drop(procs);
-            std::thread::sleep(SCAN_EVERY);
-        }
-    });
+    std::thread::spawn(move || keep_up(background));
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     let hook = unsafe { SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(on_event), 0, 0, flags) };
     WATCHER.set(Some(Watcher { procs, hook, open: vec![], seen: vec![] }));
+}
+
+fn keep_up(procs: Weak<Mutex<Procs>>) {
+    let mut newborns = Newborns::new();
+    let every = if newborns.is_some() { SCAN_EVERY } else { SCAN_EVERY_WITHOUT_NEWBORNS };
+    let mut scanned = None::<Instant>;
+    loop {
+        let found = newborns.as_mut().map(Newborns::collect).unwrap_or_default();
+        let Some(procs) = procs.upgrade() else { return };
+        if !found.is_empty() {
+            let mut procs = procs.lock().unwrap();
+            found.into_iter().for_each(|p| procs.add_newborn(p));
+        }
+        if scanned.is_none_or(|s| s.elapsed() >= every) {
+            procs.lock().unwrap().scan();
+            scanned = Some(Instant::now());
+        }
+        drop(procs);
+        std::thread::sleep(LOOK_EVERY);
+    }
 }
 
 pub fn stop() {
@@ -87,7 +102,7 @@ unsafe extern "system" fn on_event(
     hwnd: HWND,
     object: i32,
     child: i32,
-    thread: u32,
+    _: u32,
     _: u32,
 ) {
     if object != OBJID_WINDOW.0 || child != 0 || hwnd.is_invalid() {
@@ -97,7 +112,7 @@ unsafe extern "system" fn on_event(
         let Ok(mut w) = w.try_borrow_mut() else { return };
         let Some(w) = w.as_mut() else { return };
         match event {
-            EVENT_OBJECT_SHOW => w.appeared(hwnd, thread),
+            EVENT_OBJECT_SHOW => w.appeared(hwnd),
             EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY => w.vanished(hwnd),
             _ => {}
         }
@@ -105,13 +120,13 @@ unsafe extern "system" fn on_event(
 }
 
 impl Watcher {
-    fn appeared(&mut self, hwnd: HWND, thread: u32) {
+    fn appeared(&mut self, hwnd: HWND) {
         if self.open.iter().any(|o| o.hwnd == hwnd) {
             return;
         }
         let (at, since) = (clock::now(), Instant::now());
         if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-            self.already_gone(thread, at);
+            self.already_gone(at);
             return;
         }
         let class = class_of(hwnd);
@@ -121,15 +136,16 @@ impl Watcher {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         self.procs.lock().unwrap().scan();
-        self.open.push(Open { hwnd, class, pid, thread, at, since });
+        self.open.push(Open { hwnd, class, pid, at, since });
     }
 
-    fn already_gone(&mut self, thread: u32, at: i64) {
+    fn already_gone(&mut self, at: i64) {
         let procs = self.procs.lock().unwrap();
-        let Some(host) = procs.by_thread(thread).filter(|p| p.is("conhost.exe")) else { return };
+        let hosts = procs.started_between("conhost.exe", at - clock::SECOND / 2, at);
+        let Some(host) = hosts.into_iter().find(|h| !h.command.contains("--headless")) else { return };
         let Some(client) = procs.at(host.parent, host.created) else { return };
         let chain = procs.chain(client);
-        self.seen.push(Sighting { chain, at, lasted: Duration::ZERO, sure: true });
+        self.seen.push(Sighting { chain, at, lasted: Duration::ZERO, sure: false });
     }
 
     fn vanished(&mut self, hwnd: HWND) {
@@ -140,8 +156,7 @@ impl Watcher {
         if lasted >= FLASH || (!console && has_another_window(open.pid)) {
             return;
         }
-        let mut procs = self.procs.lock().unwrap();
-        procs.scan();
+        let procs = self.procs.lock().unwrap();
         let Some((mut proc, sure)) = culprit(&procs, &open) else { return };
         if proc.is("conhost.exe") {
             proc = procs.at(proc.parent, proc.created).unwrap_or(proc);
@@ -166,7 +181,7 @@ fn culprit<'a>(procs: &'a Procs, open: &Open) -> Option<(&'a Proc, bool)> {
         }
     }
     let now = clock::now();
-    procs.at(open.pid, now).or_else(|| procs.by_thread(open.thread)).map(|p| (p, true))
+    procs.at(open.pid, now).map(|p| (p, true))
 }
 
 fn worth_watching(hwnd: HWND, class: &str) -> bool {
@@ -272,15 +287,26 @@ mod tests {
     }
 
     #[test]
-    fn scanning_is_cheap() {
-        let mut procs = Procs::default();
-        procs.scan();
+    fn looking_for_newborns_is_cheap() {
+        if running_in_wine() {
+            return;
+        }
+        let mut newborns = Newborns::new().expect("NtGetNextProcess is missing");
+        let mut child = Command::new("cmd.exe").args(["/c", "rem newborn"]).creation_flags(NEW_CONSOLE).spawn().unwrap();
+        child.wait().unwrap();
+        let found = newborns.collect();
+        let ours = found.iter().find(|p| p.pid == child.id()).expect("the newborn was missed");
+        assert!(ours.command.contains("rem newborn"));
         let start = Instant::now();
         for _ in 0..100 {
-            procs.scan();
+            newborns.collect();
         }
         let each = start.elapsed() / 100;
-        println!("one scan takes {each:?}");
-        assert!(each < SCAN_EVERY / 4, "one scan takes {each:?}");
+        println!("one look takes {each:?}");
+        assert!(each < Duration::from_millis(1), "one look takes {each:?}");
+        let mut procs = Procs::default();
+        let start = Instant::now();
+        procs.scan();
+        println!("one full scan takes {:?}", start.elapsed());
     }
 }

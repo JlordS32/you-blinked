@@ -3,13 +3,23 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::core::PWSTR;
+use windows::core::{s, w, PWSTR};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
-use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING};
-use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+use windows::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
+use windows::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+
+use crate::clock;
+
+type NextProcess = unsafe extern "system" fn(HANDLE, u32, u32, u32, *mut HANDLE) -> NTSTATUS;
 
 const KEEP_DEAD: Duration = Duration::from_secs(15 * 60);
 const DETAIL_TRIES: u8 = 5;
@@ -17,7 +27,7 @@ const DETAIL_TRIES: u8 = 5;
 #[repr(C)]
 struct RawProcess {
     next: u32,
-    threads: u32,
+    _threads: u32,
     _private: [u64; 3],
     created: i64,
     _user: i64,
@@ -29,17 +39,7 @@ struct RawProcess {
     _rest: [u8; 160],
 }
 
-#[repr(C)]
-struct RawThread {
-    _times: [i64; 3],
-    _wait: u32,
-    _start: usize,
-    _pid: usize,
-    tid: usize,
-    _rest: [u32; 6],
-}
-
-const _: () = assert!(size_of::<RawProcess>() == 256 && size_of::<RawThread>() == 80);
+const _: () = assert!(size_of::<RawProcess>() == 256);
 
 #[derive(Clone, Debug, Default)]
 pub struct Proc {
@@ -49,7 +49,6 @@ pub struct Proc {
     pub name: String,
     pub path: String,
     pub command: String,
-    pub threads: Vec<u32>,
     pub tries: u8,
     pub died: Option<Instant>,
     pub seen: u64,
@@ -78,7 +77,7 @@ impl Procs {
         let mut at = self.buffer.as_ptr().cast::<u8>();
         loop {
             let raw = unsafe { at.cast::<RawProcess>().read_unaligned() };
-            self.note(&raw, unsafe { at.add(size_of::<RawProcess>()) }.cast());
+            self.note(&raw);
             if raw.next == 0 {
                 break;
             }
@@ -119,7 +118,7 @@ impl Procs {
         false
     }
 
-    fn note(&mut self, raw: &RawProcess, threads: *const RawThread) {
+    fn note(&mut self, raw: &RawProcess) {
         let pid = raw.pid as u32;
         if self.live.get(&pid).is_some_and(|p| p.created != raw.created) {
             self.bury(pid, Instant::now());
@@ -133,15 +132,22 @@ impl Procs {
             ..Default::default()
         });
         proc.seen = round;
-        if proc.threads.is_empty() {
-            proc.threads = (0..raw.threads as usize)
-                .map(|i| unsafe { threads.add(i).read_unaligned() }.tid as u32)
-                .collect();
-        }
         if proc.command.is_empty() && proc.tries < DETAIL_TRIES {
             proc.tries += 1;
-            read_details(proc);
+            if let Ok(handle) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                read_details(proc, handle);
+                let _ = unsafe { CloseHandle(handle) };
+            }
         }
+    }
+
+    pub fn add_newborn(&mut self, mut proc: Proc) {
+        if self.live.get(&proc.pid).is_some_and(|p| p.created == proc.created) {
+            return;
+        }
+        self.bury(proc.pid, Instant::now());
+        proc.seen = self.round;
+        self.live.insert(proc.pid, proc);
     }
 
     fn bury(&mut self, pid: u32, now: Instant) {
@@ -157,10 +163,6 @@ impl Procs {
 
     pub fn at(&self, pid: u32, time: i64) -> Option<&Proc> {
         self.all().filter(|p| p.pid == pid && p.created <= time).max_by_key(|p| p.created)
-    }
-
-    pub fn by_thread(&self, tid: u32) -> Option<&Proc> {
-        self.all().filter(|p| p.threads.contains(&tid)).max_by_key(|p| p.created)
     }
 
     pub fn started_between(&self, name: &str, from: i64, to: i64) -> Vec<&Proc> {
@@ -183,6 +185,75 @@ impl Procs {
     }
 }
 
+pub struct Newborns {
+    next: NextProcess,
+    last: HANDLE,
+}
+
+impl Newborns {
+    pub fn new() -> Option<Self> {
+        let next = unsafe {
+            let address = GetProcAddress(GetModuleHandleW(w!("ntdll.dll")).ok()?, s!("NtGetNextProcess"))?;
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, NextProcess>(address)
+        };
+        let mut newborns = Newborns { next, last: HANDLE::default() };
+        while newborns.step() {}
+        (!newborns.last.is_invalid()).then_some(newborns)
+    }
+
+    fn step(&mut self) -> bool {
+        let mut found = HANDLE::default();
+        let status = unsafe { (self.next)(self.last, PROCESS_QUERY_LIMITED_INFORMATION.0, 0, 0, &mut found) };
+        if status.is_err() || found.is_invalid() {
+            return false;
+        }
+        self.close();
+        self.last = found;
+        true
+    }
+
+    fn close(&self) {
+        if !self.last.is_invalid() {
+            let _ = unsafe { CloseHandle(self.last) };
+        }
+    }
+
+    pub fn collect(&mut self) -> Vec<Proc> {
+        let mut found = vec![];
+        while self.step() {
+            found.extend(describe(self.last));
+        }
+        found
+    }
+}
+
+impl Drop for Newborns {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn describe(handle: HANDLE) -> Option<Proc> {
+    let mut basic = PROCESS_BASIC_INFORMATION::default();
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    unsafe {
+        let size = size_of_val(&basic) as u32;
+        let asked = &raw mut basic;
+        NtQueryInformationProcess(handle, ProcessBasicInformation, asked.cast(), size, &mut 0).ok().ok()?;
+        GetProcessTimes(handle, created, exited, kernel, user).ok()?;
+    }
+    let mut proc = Proc {
+        pid: basic.UniqueProcessId as u32,
+        parent: basic.InheritedFromUniqueProcessId as u32,
+        created: clock::join(times[0]),
+        ..Default::default()
+    };
+    read_details(&mut proc, handle);
+    proc.name = proc.path.rsplit('\\').next()?.to_string();
+    (!proc.name.is_empty()).then_some(proc)
+}
+
 fn unicode(text: &UNICODE_STRING) -> String {
     if text.Buffer.is_null() {
         return String::new();
@@ -190,15 +261,11 @@ fn unicode(text: &UNICODE_STRING) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text.Buffer.0, text.Length as usize / 2) })
 }
 
-fn read_details(proc: &mut Proc) {
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, proc.pid) }) else {
-        return;
-    };
+fn read_details(proc: &mut Proc, handle: HANDLE) {
     if proc.path.is_empty() {
         proc.path = image_path(handle);
     }
     proc.command = command_line(handle);
-    let _ = unsafe { CloseHandle(handle) };
 }
 
 fn image_path(handle: HANDLE) -> String {

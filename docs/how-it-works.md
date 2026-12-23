@@ -31,9 +31,16 @@ A timer checks every 50 ms as well, because a program that is killed does not al
 
 ## Knowing who it was
 
-By the time a window has vanished, its program has usually closed too, and Windows forgets closed programs at once. So a background thread lists all processes every 40 ms and keeps the closed ones for 15 minutes. One listing takes well under a millisecond, and only new processes are looked at closely.
+By the time a window has vanished, its program has usually closed too, and Windows forgets closed programs at once. So a background thread writes down every process as it starts and keeps the closed ones for 15 minutes.
 
-The list comes from `NtQuerySystemInformation`, because one call gives the name, parent and start time of everything. The Windows SDK marks some of those fields as reserved, so `RawProcess` in `procs.rs` spells out the layout and checks its size when compiling.
+It does this in two ways:
+
+- **Every 15 ms it asks for newborns.** `NtGetNextProcess` returns the process that comes after a given one in Windows' own list, and new processes join at the end. The app holds on to the last one it saw, so asking "anything after this?" is a single quick call. Holding it also keeps its place in the list after it closes.
+- **Every 3 seconds, and whenever a watched window appears, it lists everything.** `NtQuerySystemInformation` also shows processes the app may not open, such as system ones. This took about 10 ms on a busy PC, which is far too slow to do all the time.
+
+If `NtGetNextProcess` is missing, the app falls back to a full list every 100 ms.
+
+The Windows SDK marks some fields of the full list as reserved, so `RawProcess` in `procs.rs` spells out the layout and checks its size when compiling.
 
 Process ids get reused. A process only counts as a parent if it started before its child.
 
@@ -41,7 +48,7 @@ Process ids get reused. A process only counts as a parent if it started before i
 
 Windows reports the real program as the owner of a classic console window. If it reports `conhost.exe`, the answer is its parent.
 
-If the window is already gone when the event arrives, the event still carries a thread id. If that thread belonged to a `conhost.exe`, its parent is the answer.
+If the window is already gone when the event arrives, the answer is the parent of the newest `conhost.exe` from the last half second, and the app says "That was most likely".
 
 ### Windows Terminal
 
