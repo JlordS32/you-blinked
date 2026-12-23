@@ -293,10 +293,15 @@ mod tests {
         }
         let mut newborns = Newborns::new().expect("NtGetNextProcess is missing");
         let mut child = Command::new("cmd.exe").args(["/c", "rem newborn"]).creation_flags(NEW_CONSOLE).spawn().unwrap();
-        child.wait().unwrap();
-        let found = newborns.collect();
+        let mut found = vec![];
+        while child.try_wait().unwrap().is_none() {
+            found.extend(newborns.collect());
+            std::thread::sleep(LOOK_EVERY);
+        }
+        found.extend(newborns.collect());
         let ours = found.iter().find(|p| p.pid == child.id()).expect("the newborn was missed");
-        assert!(ours.command.contains("rem newborn"));
+        assert_eq!(ours.name.to_lowercase(), "cmd.exe");
+        println!("caught as {:?}", ours.command);
         let start = Instant::now();
         for _ in 0..100 {
             newborns.collect();

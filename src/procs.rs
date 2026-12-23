@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use windows::core::{s, w, PWSTR};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Wdk::System::Threading::{
-    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation, ProcessImageFileName, PROCESSINFOCLASS,
 };
 use windows::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
@@ -250,7 +250,8 @@ fn describe(handle: HANDLE) -> Option<Proc> {
         ..Default::default()
     };
     read_details(&mut proc, handle);
-    proc.name = proc.path.rsplit('\\').next()?.to_string();
+    let path = if proc.path.is_empty() { text_about(handle, ProcessImageFileName) } else { proc.path.clone() };
+    proc.name = path.rsplit('\\').next()?.to_string();
     (!proc.name.is_empty()).then_some(proc)
 }
 
@@ -278,22 +279,19 @@ fn image_path(handle: HANDLE) -> String {
 }
 
 fn command_line(handle: HANDLE) -> String {
+    text_about(handle, ProcessCommandLineInformation).trim().to_string()
+}
+
+fn text_about(handle: HANDLE, what: PROCESSINFOCLASS) -> String {
     let mut buffer = vec![0u64; 512];
     for _ in 0..2 {
         let mut needed = 0;
-        let status = unsafe {
-            NtQueryInformationProcess(
-                handle,
-                ProcessCommandLineInformation,
-                buffer.as_mut_ptr().cast(),
-                (buffer.len() * 8) as u32,
-                &mut needed,
-            )
-        };
+        let size = (buffer.len() * 8) as u32;
+        let status = unsafe { NtQueryInformationProcess(handle, what, buffer.as_mut_ptr().cast(), size, &mut needed) };
         if status.is_ok() {
-            return unicode(unsafe { &*buffer.as_ptr().cast::<UNICODE_STRING>() }).trim().to_string();
+            return unicode(unsafe { &*buffer.as_ptr().cast::<UNICODE_STRING>() });
         }
-        if needed as usize <= buffer.len() * 8 {
+        if needed <= size {
             break;
         }
         buffer.resize(needed as usize / 8 + 1, 0);
