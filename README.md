@@ -26,13 +26,13 @@
 
 ---
 
-You are typing. A black window pops up and is gone before you can read it. Is it an update? A script you forgot about? A virus?
+You are typing. A black window pops up and disappears before you can read it. Is it an update? A script you forgot about? A virus?
 
-You Blinked sits next to the clock and never looks away. When something flashes, it names the program or script, says what started it, and lets you do something about it.
+You Blinked is a free, open source Windows app that finds out why a Command Prompt or PowerShell window keeps popping up and disappearing. It sits next to the clock and never looks away. When something flashes, it names the program or script, says what started it, and lets you do something about it.
 
 <p align="center">
-  <img src="assets/screens/task.png" alt="That was check-for-updates.bat, run by Command Prompt. Task Scheduler ran it for the task Acme Update Check, which runs again at 15:00." width="49%">
-  <img src="assets/screens/hidden-command.png" alt="That was PowerShell, started by Acme Launcher, with its hidden command decoded." width="49%">
+  <img src="assets/screens/task.png" alt="You Blinked explains a Command Prompt window that flashed. That was check-for-updates.bat, run by Command Prompt. Task Scheduler ran it for the task Acme Update Check, which runs again at 15:00." width="49%">
+  <img src="assets/screens/hidden-command.png" alt="You Blinked explains a PowerShell window that popped up. That was PowerShell, started by Acme Launcher, with its hidden command decoded." width="49%">
 </p>
 
 ## Download
